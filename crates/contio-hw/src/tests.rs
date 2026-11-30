@@ -123,6 +123,19 @@ fn probes_framework13() {
 }
 
 #[test]
+fn gpu_pool_is_gtt_with_a_minimal_carve_out() {
+    let dir = tempfile::tempdir().unwrap();
+    framework13(dir.path());
+    let gpu = dir.path().join("sys/class/drm/card1/device");
+    write(&gpu, "mem_info_vram_total", &format!("{}\n", GIB / 2));
+    write(&gpu, "mem_info_gtt_total", &format!("{}\n", 96 * GIB));
+    write(&gpu, "mem_info_gtt_used", &format!("{}\n", 2 * GIB));
+    let hw = HwProbe::new(dir.path()).probe().unwrap();
+    assert_eq!(hw.pools[0].kind, MemoryPoolKind::Gpu);
+    assert_eq!((hw.pools[0].total_bytes, hw.pools[0].used_bytes), (96 * GIB, 2 * GIB));
+}
+
+#[test]
 fn samples_power_and_gpu_busy() {
     let dir = tempfile::tempdir().unwrap();
     framework13(dir.path());

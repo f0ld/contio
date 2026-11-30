@@ -221,12 +221,16 @@ impl HwProbe {
     fn pools(&self, gpu_dir: Option<&Path>) -> Result<Vec<MemoryPool>> {
         let mut pools = Vec::with_capacity(2);
         if let Some(dev) = gpu_dir
-            && let Ok(total) = read_u64(&dev.join("mem_info_vram_total"))
+            && let Ok(vram) = read_u64(&dev.join("mem_info_vram_total"))
         {
+            // The larger of carve-out and GTT: ROCm uses one or the other on an APU
+            // (64 GiB with 64 VRAM + 31 GTT, 96 GiB with 0.5 VRAM + 96 GTT), Vulkan both.
+            let gtt = read_u64(&dev.join("mem_info_gtt_total")).unwrap_or(0);
+            let (total, used_file) = if gtt > vram { (gtt, "mem_info_gtt_used") } else { (vram, "mem_info_vram_used") };
             pools.push(MemoryPool {
                 kind: MemoryPoolKind::Gpu,
                 total_bytes: total,
-                used_bytes: read_u64(&dev.join("mem_info_vram_used")).unwrap_or(0),
+                used_bytes: read_u64(&dev.join(used_file)).unwrap_or(0),
             });
         }
 

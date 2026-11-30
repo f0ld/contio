@@ -93,7 +93,7 @@
       max: memMax || undefined,
       format: (v) => (v >= 10 ? v.toFixed(0) : v.toFixed(1)),
       lines: [
-        { label: "VRAM", color: "var(--series-1)", values: sys.map((x) => gib(x.vram_bytes)) },
+        { label: "GPU mem", color: "var(--series-1)", values: sys.map((x) => gib(x.vram_bytes)) },
         { label: "RAM", color: "var(--series-2)", values: sys.map((x) => gib(x.ram_bytes)) },
       ],
     };
@@ -209,13 +209,13 @@
   {#if sys.length}
     <div class="system">
       <h3>Power and memory</h3>
-      <span class="sub">{hasPower ? "GPU and CPU cores (part of the whole chip's power)" : "this GPU reports no power split"} · VRAM and RAM in use</span>
+      <span class="sub">{hasPower ? "GPU and CPU cores (part of the whole chip's power)" : "this GPU reports no power split"} · GPU memory and RAM in use</span>
       <PanelSeries
         times={sysTimes}
         window={points.length ? [points[0].t, points[points.length - 1].t] : undefined}
         panels={sysPanels}
         legend={[
-          { label: hasPower ? "GPU · VRAM" : "VRAM", color: "var(--series-1)" },
+          { label: hasPower ? "GPU · memory" : "GPU mem", color: "var(--series-1)" },
           { label: hasPower ? "CPU · RAM" : "RAM", color: "var(--series-2)" },
         ]}
       />

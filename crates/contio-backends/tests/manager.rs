@@ -69,6 +69,7 @@ fn fixture(
         startup_timeout: Duration::from_secs(10),
         default_idle_ttl: idle_ttl,
         pool_budgets: HashMap::from([(MemoryPoolKind::Gpu, gpu_budget_gib * GIB)]),
+        gpu_in_system_ram: false,
     };
     let manager = ModelManager::new(config, vec![Arc::new(FakeBackend { env })], profiles);
     Fixture { _dir: dir, manager }
@@ -173,6 +174,30 @@ async fn model_larger_than_pool_is_rejected() {
     let f = fixture(&[("huge", DeviceKind::Gpu, 12, false)], 10, None, HashMap::new());
     let err = f.manager.acquire("huge").await.unwrap_err();
     assert!(matches!(err, BackendError::InsufficientMemory { .. }), "{err}");
+}
+
+#[tokio::test]
+async fn gtt_gpu_models_count_against_system_ram() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = |id: &str, device| {
+        let path = dir.path().join(format!("{id}.gguf"));
+        std::fs::File::create(&path).unwrap().set_len(6 * GIB).unwrap(); // sparse
+        ModelProfile::new(id, ModelSource::Gguf { path, mmproj: None }, device)
+    };
+    let profiles = vec![model("gpu", DeviceKind::Gpu), model("cpu", DeviceKind::Cpu)];
+    let config = ManagerConfig {
+        log_dir: dir.path().join("logs"),
+        startup_timeout: Duration::from_secs(10),
+        default_idle_ttl: None,
+        pool_budgets: HashMap::from([(MemoryPoolKind::Gpu, 10 * GIB), (MemoryPoolKind::System, 10 * GIB)]),
+        gpu_in_system_ram: true,
+    };
+    let m = &ModelManager::new(config, vec![Arc::new(FakeBackend { env: HashMap::new() })], profiles);
+    drop(m.acquire("gpu").await.unwrap());
+    drop(m.acquire("cpu").await.unwrap()); // 6 GTT + 6 > 10 of system RAM → evict gpu
+    assert_eq!(state(m, "gpu"), ModelState::Stopped);
+    assert!(matches!(state(m, "cpu"), ModelState::Ready { .. }));
+    m.shutdown().await;
 }
 
 #[tokio::test]
@@ -285,6 +310,7 @@ async fn gpu_api_follows_the_default_unless_chosen() {
         startup_timeout: Duration::from_secs(10),
         default_idle_ttl: None,
         pool_budgets: HashMap::new(),
+        gpu_in_system_ram: false,
     };
     let m = &ModelManager::new(config, vec![Arc::new(ApiBackend(GpuApi::Vulkan))], vec![a, b]);
     assert!(m.has_gpu_build(GpuApi::Vulkan) && !m.has_gpu_build(GpuApi::Rocm));

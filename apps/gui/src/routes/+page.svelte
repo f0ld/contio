@@ -25,7 +25,11 @@
     if (live.online && !hw) loadHardware();
   });
 
-  const poolLabel = { gpu: "GPU pool (VRAM)", system: "System pool (CPU / NPU)" } as const;
+  // the GPU pool is GTT (system RAM) when that is larger than the carve-out
+  const poolLabel = $derived({
+    gpu: hw?.gpu && hw.gpu.gtt_total_bytes > hw.gpu.vram_total_bytes ? "GPU pool (GTT)" : "GPU pool (VRAM)",
+    system: "System pool (CPU / NPU)",
+  });
   const pct = (p: MemoryPool) => (p.total_bytes ? (100 * p.used_bytes) / p.total_bytes : 0);
 </script>
 

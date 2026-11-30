@@ -23,6 +23,9 @@ pub struct ManagerConfig {
     pub default_idle_ttl: Option<Duration>,
     /// Bytes contio may use per pool. Pools without an entry are unbudgeted.
     pub pool_budgets: HashMap<MemoryPoolKind, u64>,
+    /// The GPU pool is GTT, i.e. system RAM: GPU models count against the
+    /// system budget too.
+    pub gpu_in_system_ram: bool,
 }
 
 /// Cheap to clone; all clones share state.
@@ -548,14 +551,22 @@ impl ModelManager {
             .collect();
         candidates.sort_unstable();
 
+        let shared = self.inner.config.gpu_in_system_ram;
+        let charged = |e: &Estimate, pool| {
+            in_pool(e, pool) + if shared && pool == MemoryPoolKind::System { in_pool(e, MemoryPoolKind::Gpu) } else { 0 }
+        };
         let mut evict: Vec<String> = Vec::new();
-        for &(pool, need) in estimate {
+        for pool in [MemoryPoolKind::Gpu, MemoryPoolKind::System] {
+            let need = charged(estimate, pool);
+            if need == 0 {
+                continue;
+            }
             let Some(&budget) = self.inner.config.pool_budgets.get(&pool) else { continue };
             let usage = |slots: &HashMap<String, Slot>, skip: &[String]| -> u64 {
                 slots
                     .iter()
                     .filter(|(id, s)| *id != &profile.id && !skip.contains(id) && !matches!(s.state, SlotState::Failed(_)))
-                    .map(|(_, s)| in_pool(&s.estimate, pool))
+                    .map(|(_, s)| charged(&s.estimate, pool))
                     .sum()
             };
             let mut used = usage(&slots, &evict);
@@ -563,7 +574,7 @@ impl ModelManager {
                 if used + need <= budget {
                     break;
                 }
-                let bytes = slots.get(id).map_or(0, |s| in_pool(&s.estimate, pool));
+                let bytes = slots.get(id).map_or(0, |s| charged(&s.estimate, pool));
                 if bytes > 0 && !evict.contains(id) {
                     evict.push(id.clone());
                     used -= bytes;

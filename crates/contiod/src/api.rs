@@ -271,6 +271,7 @@ mod tests {
                 startup_timeout: Duration::from_secs(1),
                 default_idle_ttl: None,
                 pool_budgets: Default::default(),
+                gpu_in_system_ram: false,
             },
             vec![],
             vec![],

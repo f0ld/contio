@@ -241,6 +241,7 @@ fn build_manager(config: &Config, hw: &HardwareInfo) -> ModelManager {
             startup_timeout: Duration::from_secs(config.manager.startup_timeout_secs),
             default_idle_ttl: (idle > 0).then(|| Duration::from_secs(idle)),
             pool_budgets,
+            gpu_in_system_ram: hw.gpu.as_ref().is_some_and(|g| g.gtt_total_bytes > g.vram_total_bytes),
         },
         backends,
         config.models.clone(),

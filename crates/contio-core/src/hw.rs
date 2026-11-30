@@ -42,7 +42,8 @@ impl std::fmt::Display for GpuApi {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MemoryPoolKind {
-    /// BIOS VRAM carve-out used by the iGPU.
+    /// Memory the iGPU allocates from: the BIOS VRAM carve-out, or GTT (system
+    /// RAM) when that is larger, e.g. with a minimal carve-out.
     Gpu,
     /// System RAM used by CPU and NPU (and GTT for the iGPU).
     System,
