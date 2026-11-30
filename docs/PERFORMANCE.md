@@ -160,7 +160,7 @@ guesses until measured.
 | 6e | EAGLE-3 when llama.cpp has it; draft length from acceptance rate | writing | med | open |
 | **Tier 3** | | | | |
 | 7a | Per-op profiling in `contio bench` (rocprofv3, Vulkan perf logger) | basis for 7b–7d | med | Vulkan + ROCm profiled, kernel bench |
-| 7b | Flash-attention kernel for gfx1150 (Vulkan coopmat / HIP WMMA), upstream | reading at depth | high | Vulkan: upstream PR #31323 (+60% at 64k); ROCm open |
+| 7b | Flash-attention kernel for gfx1150 (Vulkan coopmat / HIP WMMA), upstream | reading at depth | high | Vulkan: done, upstream PR #31323 in b12864 (+53% at 64k); ROCm open |
 | 7c | MoE decode kernels: fused routing + expert matmuls, fewer launches | writing | high | open |
 | 7d | NPU reads, GPU writes (or NPU drafts) | reading / GPU free | very high | open |
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
@@ -276,9 +276,22 @@ The PR's third 32k run (286.6) has no visible cause in the logged state; its thi
 With the PR, Vulkan reads as fast as ROCm at 32k and faster at 64k, and it still writes ~7% faster.
 
 **7b** Attention at depth is ~3/4 of reading time: the biggest lever by far. Two concrete targets:
-- **Vulkan: taller tiles**: covered by upstream PR #31323 (above: +60% whole model at 64k). Our
-  part: wait for it to merge (decided 2026-11-10), then reconsider Vulkan for `coder`. Until then it
-  can be tried from Settings → Experimental (`vulkan_fa_preview`). Our Br 48 hack is superseded.
+- **Vulkan: taller tiles**: done. Upstream PR #31323 merged 2026-11-14 (first release b12398). contio
+  installs b12864 for Vulkan since 0.3.10; ROCm installs stay on b12068 (newer ROCm builds were slower, 5a).
+  Our Br 48 hack and the experimental setting are gone. Measured 2026-11-30 with GTT memory (512 MB
+  carve-out, 96 GB GTT), 35B MTP GGUF, AC, performance profile, 2 alternating rounds, each started
+  below 62 °C (both values shown); all 5901 FLASH_ATTN_EXT tests pass:
+
+  | tok/s | read 0 | 32k | 64k | write 0 | 32k | 64k |
+  |---|---|---|---|---|---|---|
+  | Vulkan b12068 | 506 / 536 | 242 / 240 | 157 / 154 | 21.8 / 21.7 | 17.9 / 18.0 | 15.5 / 15.5 |
+  | Vulkan b12864 | 556 / 555 | **326 / 330** (+36%) | **236 / 239** (+53%) | 23.0 / 22.9 | 18.9 / 18.9 | 16.1 / 16.1 |
+  | ROCm b12068 | 516 / 523 | 208 / 203 | 128 / 126 | 19.0 / 19.0 | 15.3 / 15.2 | 13.0 / 13.0 |
+
+  ROCm b12068 read 346 / 245 at 32k / 64k in 5a, with a 64 GB carve-out; here it reads about 40–48%
+  less. The memory setup changed in between, but so may the kernel and ROCm packages: cause not
+  isolated. On this setup Vulkan b12864 beats ROCm at every depth, reading and writing. Through contio
+  with n-gram + MTP (3 prompts, 500 tokens each, 2 alternating rounds): 27.6 / 27.7 → 29.4 / 29.4 tok/s (+6%).
 - **ROCm: get under the register limit** (Q in LDS, split the 256-wide output across waves), check the
   ISA for spills in the K/V loop, then larger query tiles to cut K/V re-reads (rough estimate: the
   current tiling moves ~8.6 GB per layer at 64k, ~72 ms of the measured 114 ms at full bandwidth).

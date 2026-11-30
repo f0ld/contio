@@ -19,7 +19,7 @@ use contio_core::hw::{DeviceKind, GpuApi, MemoryPoolKind};
 use contio_core::model::{KvGeometry, ModelKind, ModelOrigin, ModelProfile, ModelSource, Speculative, Tuning};
 use contio_install::download::{self, Remote};
 use contio_install::jobs::JobCtx;
-use contio_install::{BackendKind, FLM_DEFAULT_VERSION, LLAMACPP_DEFAULT_VERSION, Method, WHISPER_DEFAULT_VERSION};
+use contio_install::{BackendKind, FLM_DEFAULT_VERSION, Method, WHISPER_DEFAULT_VERSION, llamacpp_default_version};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -708,7 +708,7 @@ pub fn start_install(state: &AppState, req: InstallModelRequest) -> Result<u64, 
 /// Register a llama.cpp/FLM backend if none is, with the method from settings.
 async fn ensure_backend(state: &AppState, kind: BackendKind, ctx: &JobCtx) -> Result<(), String> {
     let (name, method, version) = match kind {
-        BackendKind::LlamaCpp => ("llama.cpp", state.registry.settings().llamacpp_method, LLAMACPP_DEFAULT_VERSION),
+        BackendKind::LlamaCpp => ("llama.cpp", state.registry.settings().llamacpp_method, llamacpp_default_version(state.manager.default_gpu_api())),
         BackendKind::Flm => ("FastFlowLM", state.registry.settings().flm_method, FLM_DEFAULT_VERSION),
         BackendKind::Whisper => ("whisper.cpp", state.registry.settings().whisper_method, WHISPER_DEFAULT_VERSION),
     };
