@@ -13,8 +13,9 @@ use crate::preflight::{self, LLAMACPP_ROCM_SOURCE_PACKAGES, LLAMACPP_SOURCE_PACK
 use crate::{BackendKind, InstalledBackend, Method, git_checkout, install_dir, now, run_logged};
 
 /// Default release for Vulkan builds: has the RDNA3/4 flash attention of
-/// upstream PR #31323 (docs/PERFORMANCE.md §7b).
-pub const LLAMACPP_DEFAULT_VERSION: &str = "b12864";
+/// upstream PR #31323 (docs/PERFORMANCE.md §7b), and since b12969 the Qwen4
+/// tokenizer (`qwen4` pre-tokenizer) and tool-call parsing (upstream #33626).
+pub const LLAMACPP_DEFAULT_VERSION: &str = "b12969";
 /// Default release for ROCm builds: tested in M0 (docs/spikes/m0-gpu.md); b12233
 /// reads ~5% slower (docs/PERFORMANCE.md §5a).
 pub const LLAMACPP_ROCM_DEFAULT_VERSION: &str = "b12068";
