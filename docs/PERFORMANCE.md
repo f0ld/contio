@@ -292,6 +292,11 @@ With the PR, Vulkan reads as fast as ROCm at 32k and faster at 64k, and it still
   less. The memory setup changed in between, but so may the kernel and ROCm packages: cause not
   isolated. On this setup Vulkan b12864 beats ROCm at every depth, reading and writing. Through contio
   with n-gram + MTP (3 prompts, 500 tokens each, 2 alternating rounds): 27.6 / 27.7 → 29.4 / 29.4 tok/s (+6%).
+  **b12969** (Qwen4 support, Vulkan default since then), 2026-12-04, same setup, ABBA order, 0/32k/64k:
+  b12864 read 531 / 513, 323 / 322, 239 / 238, write 22.8 / 22.5, 18.4 / 18.5, 16.0 / 15.8;
+  b12969 read 509 / 488, 318 / 314, 256 / 237, write 22.7 / 22.7, 18.6 / 18.7, 16.2 / 16.1.
+  At depth it's within noise (−2% at 32k, 64k even apart from one fast run); reading at depth 0 is
+  ~4% slower in both runs, which agent sessions barely feel. No regression worth staying on b12864.
 - **ROCm: get under the register limit** (Q in LDS, split the 256-wide output across waves), check the
   ISA for spills in the K/V loop, then larger query tiles to cut K/V re-reads (rough estimate: the
   current tiling moves ~8.6 GB per layer at 64k, ~72 ms of the measured 114 ms at full bandwidth).
