@@ -131,10 +131,29 @@ impl HfClient {
             .collect())
     }
 
-    /// GGUF repos matching `query`, most downloaded first.
+    /// GGUF repos matching `query`: trending first, then the most downloaded.
+    /// Sorting by downloads alone hides fresh releases (their counts lag a day
+    /// and start at zero) behind older repos that also match a loose query.
     pub async fn search(&self, query: &str, limit: u32) -> Result<Vec<RepoInfo>, String> {
-        let limit = limit.clamp(1, 100).to_string();
-        let params = [("search", query), ("filter", "gguf"), ("sort", "downloads"), ("limit", &limit)];
+        let limit = limit.clamp(1, 100);
+        let (trending, popular) =
+            tokio::join!(self.search_sorted(query, "trendingScore", limit), self.search_sorted(query, "downloads", limit));
+        let (trending, popular) = match (trending, popular) {
+            (Err(e), Err(_)) => return Err(e),
+            (t, p) => (t.unwrap_or_default(), p.unwrap_or_default()),
+        };
+        let mut seen = std::collections::HashSet::new();
+        Ok(trending
+            .into_iter()
+            .chain(popular)
+            .filter(|h| seen.insert(h.repo.clone()))
+            .take(limit as usize)
+            .collect())
+    }
+
+    async fn search_sorted(&self, query: &str, sort: &str, limit: u32) -> Result<Vec<RepoInfo>, String> {
+        let limit = limit.to_string();
+        let params = [("search", query), ("filter", "gguf"), ("sort", sort), ("limit", &limit)];
         let url = with_params(&format!("{}/api/models", self.base), params.into_iter().chain(EXPAND))?;
         let res = self
             .get(url.as_str())
@@ -214,7 +233,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::Router;
-    use axum::extract::Path;
+    use axum::extract::{Path, Query};
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
     use axum::routing::get;
@@ -242,12 +261,19 @@ mod tests {
                 .into_response()
             }
         };
-        let search = || async {
-            axum::Json(serde_json::json!([{
+        // the popular repo also trends; the fresh one only trends
+        let search = |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+            let popular = serde_json::json!({
                 "id": "o/m-GGUF", "downloads": 7, "pipeline_tag": "text-generation", "gated": "auto",
                 "gguf": {"architecture": "qwen3", "total": 8000000000u64, "context_length": 40960,
                          "chat_template": "{% if tools %}<think>"}
-            }]))
+            });
+            let old = serde_json::json!({"id": "o/old-GGUF", "downloads": 9});
+            let fresh = serde_json::json!({"id": "o/fresh-GGUF", "downloads": 0});
+            axum::Json(match q.get("sort").map(String::as_str) {
+                Some("trendingScore") => serde_json::json!([fresh, popular]),
+                _ => serde_json::json!([old, popular]),
+            })
         };
         let app = Router::new()
             .route("/api/models/{owner}/{name}/tree/main", get(tree))
@@ -289,8 +315,10 @@ mod tests {
         let base = mock(Default::default(), Arc::new(true.into())).await;
         let hf = HfClient::new(reqwest::Client::new(), &base, tempfile::tempdir().unwrap().path().into());
         let hits = hf.search("m", 10).await.unwrap();
-        assert_eq!(hits.len(), 1);
-        let h = &hits[0];
+        let repos: Vec<_> = hits.iter().map(|h| h.repo.as_str()).collect();
+        assert_eq!(repos, ["o/fresh-GGUF", "o/m-GGUF", "o/old-GGUF"], "trending first, deduplicated");
+        assert_eq!(hf.search("m", 2).await.unwrap().len(), 2, "limit applies to the merged list");
+        let h = &hits[1];
         assert_eq!((h.repo.as_str(), h.params, h.context_length), ("o/m-GGUF", Some(8_000_000_000), Some(40960)));
         assert!(h.tools && h.reasoning && h.gated);
     }
