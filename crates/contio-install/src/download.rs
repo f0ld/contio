@@ -2,7 +2,8 @@
 //!
 //! Data goes to `<dest>.part` and is renamed only after the size and SHA-256
 //! match. A `.part` file left by an interrupted run is resumed with an HTTP
-//! Range request.
+//! Range request. Dropped connections and server hiccups are resumed the same
+//! way within one run, with a backoff, until a while passes with no progress.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -81,56 +82,25 @@ pub async fn fetch(http: &reqwest::Client, remote: &Remote, dest: &Path, ctx: &J
     }
 
     let part = part_path(dest);
-    let mut have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
-    if remote.size.is_some_and(|s| have > s) {
-        have = 0; // stale/foreign file: start over
-    }
-
-    if remote.size != Some(have) {
-        ctx.step(if have > 0 { "resuming download" } else { "downloading" });
-        let mut req = http.get(&remote.url);
-        if let Some(t) = &remote.token {
-            req = req.header(AUTHORIZATION, format!("Bearer {t}"));
-        }
-        if have > 0 {
-            req = req.header(RANGE, format!("bytes={have}-"));
-        }
-        let res = req.send().await.map_err(|e| format!("download failed: {e}"))?;
-        let append = match res.status() {
-            StatusCode::PARTIAL_CONTENT => true,
-            s if s.is_success() => false, // server ignored the range
-            s => return Err(format!("download failed: HTTP {s}")),
-        };
-        if !append {
-            have = 0;
-        }
-        let mut file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(append)
-            .truncate(!append)
-            .open(&part)
-            .await
-            .map_err(|e| format!("opening {}: {e}", part.display()))?;
-
-        let mut stream = res.bytes_stream();
-        let mut last_report = Instant::now();
-        ctx.progress(have, remote.size);
-        while let Some(chunk) = stream.next().await {
-            if ctx.is_cancelled() {
-                file.flush().await.ok();
-                return Err("cancelled (partial download kept for resuming)".into());
-            }
-            let chunk = chunk.map_err(|e| format!("download interrupted: {e} (will resume on retry)"))?;
-            file.write_all(&chunk).await.map_err(|e| format!("writing {}: {e}", part.display()))?;
-            have += chunk.len() as u64;
-            if last_report.elapsed() > Duration::from_millis(250) {
-                ctx.progress(have, remote.size);
-                last_report = Instant::now();
+    let mut failures = 0;
+    loop {
+        let before = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+        match transfer(http, remote, &part, ctx).await {
+            Ok(()) => break,
+            Err(Attempt::Fatal(e)) => return Err(e),
+            Err(Attempt::Transient(e)) => {
+                let after = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+                // only attempts that got nowhere count against the limit
+                failures = if after > before { 1 } else { failures + 1 };
+                if failures > MAX_STALLED_ATTEMPTS {
+                    return Err(format!("{e} ({MAX_STALLED_ATTEMPTS} retries without progress; resumes on retry)"));
+                }
+                let wait = retry_delay(failures);
+                ctx.log(&format!("{e}; resuming in {}s", wait.as_secs().max(1)));
+                ctx.step("connection lost, resuming");
+                sleep_unless_cancelled(wait, ctx).await?;
             }
         }
-        file.flush().await.map_err(|e| e.to_string())?;
-        ctx.progress(have, remote.size);
     }
 
     if let Err(e) = verify(&part, remote, ctx).await {
@@ -138,6 +108,101 @@ pub async fn fetch(http: &reqwest::Client, remote: &Remote, dest: &Path, ctx: &J
         return Err(e);
     }
     tokio::fs::rename(&part, dest).await.map_err(|e| format!("moving into place: {e}"))?;
+    Ok(())
+}
+
+/// Retries in a row without a single new byte before a download fails.
+const MAX_STALLED_ATTEMPTS: u32 = 10;
+
+enum Attempt {
+    /// Connection trouble or a server hiccup: resume.
+    Transient(String),
+    /// Retrying won't help (4xx, disk, cancelled).
+    Fatal(String),
+}
+
+/// 2 s, 4 s, 8 s, … capped at a minute.
+fn retry_delay(failures: u32) -> Duration {
+    let base = if cfg!(test) { Duration::from_millis(5) } else { Duration::from_secs(2) };
+    (base * 2u32.saturating_pow(failures.saturating_sub(1).min(10))).min(Duration::from_secs(60))
+}
+
+async fn sleep_unless_cancelled(wait: Duration, ctx: &JobCtx) -> Result<(), String> {
+    let until = Instant::now() + wait;
+    while Instant::now() < until {
+        ctx.check_cancelled().map_err(|_| "cancelled (partial download kept for resuming)".to_string())?;
+        tokio::time::sleep((until - Instant::now()).min(Duration::from_millis(250))).await;
+    }
+    Ok(())
+}
+
+/// One request: fetch whatever `part` is missing and append it.
+async fn transfer(http: &reqwest::Client, remote: &Remote, part: &Path, ctx: &JobCtx) -> Result<(), Attempt> {
+    let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    if remote.size.is_some_and(|s| have > s) {
+        have = 0; // stale/foreign file: start over
+    }
+    if remote.size == Some(have) {
+        return Ok(());
+    }
+    ctx.step(if have > 0 { "resuming download" } else { "downloading" });
+    let mut req = http.get(&remote.url);
+    if let Some(t) = &remote.token {
+        req = req.header(AUTHORIZATION, format!("Bearer {t}"));
+    }
+    if have > 0 {
+        req = req.header(RANGE, format!("bytes={have}-"));
+    }
+    let res = req.send().await.map_err(|e| Attempt::Transient(format!("download failed: {e}")))?;
+    let append = match res.status() {
+        StatusCode::PARTIAL_CONTENT => true,
+        s if s.is_success() => false, // server ignored the range
+        s if s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS => {
+            return Err(Attempt::Transient(format!("download failed: HTTP {s}")));
+        }
+        s => return Err(Attempt::Fatal(format!("download failed: HTTP {s}"))),
+    };
+    if !append {
+        have = 0;
+    }
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(part)
+        .await
+        .map_err(|e| Attempt::Fatal(format!("opening {}: {e}", part.display())))?;
+
+    let mut stream = res.bytes_stream();
+    let mut last_report = Instant::now();
+    ctx.progress(have, remote.size);
+    while let Some(chunk) = stream.next().await {
+        if ctx.is_cancelled() {
+            file.flush().await.ok();
+            return Err(Attempt::Fatal("cancelled (partial download kept for resuming)".into()));
+        }
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                file.flush().await.ok();
+                return Err(Attempt::Transient(format!("download interrupted: {e}")));
+            }
+        };
+        let written = file.write_all(&chunk).await;
+        written.map_err(|e| Attempt::Fatal(format!("writing {}: {e}", part.display())))?;
+        have += chunk.len() as u64;
+        if last_report.elapsed() > Duration::from_millis(250) {
+            ctx.progress(have, remote.size);
+            last_report = Instant::now();
+        }
+    }
+    file.flush().await.map_err(|e| Attempt::Fatal(e.to_string()))?;
+    ctx.progress(have, remote.size);
+    // a stream that ends early without an error: resume the rest
+    if remote.size.is_some_and(|s| have < s) {
+        return Err(Attempt::Transient(format!("download ended early at {have} bytes")));
+    }
     Ok(())
 }
 
@@ -285,6 +350,67 @@ mod tests {
         // second run: nothing to do
         let j = run(&jobs, remote, dest.clone()).await;
         assert_eq!(j.step.as_deref(), Some("already downloaded"));
+    }
+
+    /// Serves BODY with Range support, but the first `drops` responses break
+    /// off after 5 bytes, like a connection reset mid-body.
+    async fn flaky_server(drops: usize, requests: Arc<AtomicUsize>) -> String {
+        let app = Router::new()
+            .route(
+                "/file",
+                get(move |headers: HeaderMap| {
+                    let n = requests.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        let from: usize = headers
+                            .get("range")
+                            .and_then(|v| v.to_str().ok())
+                            .map_or(0, |r| r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap());
+                        let status = if from > 0 { S::PARTIAL_CONTENT } else { S::OK };
+                        let rest = &BODY[from..];
+                        if n >= drops {
+                            return (status, rest.to_vec()).into_response();
+                        }
+                        let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = vec![
+                            Ok(axum::body::Bytes::copy_from_slice(&rest[..5])),
+                            Err(std::io::Error::other("reset")),
+                        ];
+                        let body = axum::body::Body::from_stream(futures_util::stream::iter(chunks));
+                        (status, [("content-length", rest.len().to_string())], body).into_response()
+                    }
+                }),
+            )
+            .route("/missing", get(|| async { S::NOT_FOUND }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn resumes_after_dropped_connections() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let base = flaky_server(2, requests.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("m.gguf");
+        let remote =
+            Remote { url: format!("{base}/file"), sha256: Some(sha(BODY)), size: Some(BODY.len() as u64), token: None };
+        let j = run(&Jobs::default(), remote, dest.clone()).await;
+        assert_eq!(j.state, JobState::Done, "{:?}", j.error);
+        assert_eq!(std::fs::read(&dest).unwrap(), BODY, "pieces joined in order");
+        assert_eq!(requests.load(Ordering::SeqCst), 3, "two drops, then the rest");
+        assert!(j.log.iter().any(|l| l.contains("resuming in")), "{:?}", j.log);
+    }
+
+    #[tokio::test]
+    async fn client_errors_are_not_retried() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let base = flaky_server(0, requests).await;
+        let dir = tempfile::tempdir().unwrap();
+        let remote = Remote { url: format!("{base}/missing"), sha256: None, size: Some(3), token: None };
+        let j = run(&Jobs::default(), remote, dir.path().join("m.gguf")).await;
+        assert_eq!(j.state, JobState::Failed);
+        assert!(j.error.unwrap().contains("404"));
+        assert!(!j.log.iter().any(|l| l.contains("resuming in")));
     }
 
     #[tokio::test]
