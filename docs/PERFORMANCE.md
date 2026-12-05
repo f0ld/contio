@@ -202,7 +202,7 @@ guesses until measured.
 | 7d | NPU reads, GPU writes (or NPU drafts) | reading / GPU free | very high | open |
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
-| 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +30–57% at 32k–128k; upstream open |
+| 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +27–56% at 32k–128k; upstream open |
 
 Order: 5a–5c with 5d to see the effect, then 6a/6b for agent sessions, then 7a → 7b.
 
@@ -354,11 +354,17 @@ hint; below that dense is faster). The shader already handles one token's heads 
 its own index list. `GGML_VK_FA_SPARSE_PREFILL_DISABLE=1` turns it off,
 `GGML_VK_FA_SPARSE_PREFILL_RATIO` sets the threshold. Source builds from b13005 apply it.
 
-| Qwen4 reading, tok/s (ub 2048) | 0 | 32k | 64k | 128k |
+| Qwen4 reading, tok/s (b13005 `0a069810e`, ub 2048, `-r 3`) | 0 | 32k | 64k | 128k |
 |---|---|---|---|---|
-| b13004 dense | 477 | 267 | 233 | 177 |
-| **b13004 + patch** | 473 | **346 (+30%)** | **320 (+37%)** | **277 (+57%)** |
+| dense | 490.5 ± 1.6 | 270.6 ± 2.3 | 238.0 ± 3.2 | 176.0 ± 0.9 |
+| **+ patch** | 487.3 ± 3.3 | **344.3 ± 0.7 (+27%)** | **317.5 ± 2.2 (+33%)** | **275.2 ± 0.6 (+56%)** |
 | (contio before: b12969, ub 512) | 432 | 249 | 205 | 166 |
+
+`llama-bench -ngl 999 -fa 1 -r 3 -p 2048 -n 128 -ub 2048 -d 0,32768,65536,131072`, dense with
+`GGML_VK_FA_SPARSE_PREFILL_DISABLE=1`; raw output in `target/bench-depth/qwen4-r3-{dense,sparse}.md`.
+The first single runs (`-r 1`, tg 32) gave 477/267/233/177 vs 473/346/320/277 (+30/+37/+57%).
+Writing (tg128) 18.8/17.1/16.1/14.5 dense vs 18.7/17.0/16.0/14.4 patched: within run-to-run drift
+(the gap shows at depth 0 too, where the patch is inactive).
 
 Writing is unchanged (decode already took the sparse path). Break-even (forced sparse vs dense):
 −6% at a 4k cache, −2% at 10k, +15% at 18k, hence the 6x threshold (~12k cells).

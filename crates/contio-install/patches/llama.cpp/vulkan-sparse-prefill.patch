@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index bc9d80aac..8c48373cb 100644
+index bc9d80aac..c9ddd78f4 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -9580,7 +9580,25 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9580,7 +9580,23 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      vk_fa_tuning_params tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, 32, KV, nek2, k_type_eff, v_type_eff, f32acc, qk_ratio, use_kv_rows);
      const uint32_t max_gqa = std::min(tuning_params.block_rows, 32u);
  
@@ -12,17 +12,15 @@ index bc9d80aac..8c48373cb 100644
 +    // below) instead of the dense kernel scanning all KV for every row tile.
 +    bool sparse_prefill = false;
 +    {
-+        static const bool disable = getenv("GGML_VK_FA_SPARSE_PREFILL_DISABLE") != nullptr ||
-+                                    getenv("GGML_VK_FA_SPARSE_DISABLE") != nullptr;
-+        static const int64_t ratio = getenv("GGML_VK_FA_SPARSE_PREFILL_RATIO") ? atoll(getenv("GGML_VK_FA_SPARSE_PREFILL_RATIO")) : 6;
-+        const int32_t hint = mask ? ggml_get_op_params_i32(dst, 4) : 0;
-+        float mb = 0.0f, sc = 0.0f;
-+        memcpy(&mb, (const float *) dst->op_params + 1, sizeof(float));
-+        memcpy(&sc, (const float *) dst->op_params + 2, sizeof(float));
-+        sparse_prefill = !disable && N > 8 && !kv_rows && hint > 0 && mask && nem0 == KV && mb == 0.0f && sc == 0.0f &&
-+                         tuning_params.path != FA_COOPMAT2 &&
-+                         k_type_eff == GGML_TYPE_F16 && v_type_eff == GGML_TYPE_F16 &&
-+                         (int64_t)KV >= std::max<int64_t>(4096, ratio * (int64_t)hint);
++        static const bool disable =
++            getenv("GGML_VK_FA_SPARSE_PREFILL_DISABLE") != nullptr || getenv("GGML_VK_FA_SPARSE_DISABLE") != nullptr;
++        static const char *  ratio_env = getenv("GGML_VK_FA_SPARSE_PREFILL_RATIO");
++        static const int64_t ratio     = ratio_env ? atoll(ratio_env) : 6;
++        const int32_t        hint      = mask ? ggml_get_op_params_i32(dst, 4) : 0;
++        sparse_prefill = !disable && N > 8 && !kv_rows && hint > 0 && mask && nem0 == KV &&
++                         ggml_get_op_params_f32(dst, 1) == 0.0f && ggml_get_op_params_f32(dst, 2) == 0.0f &&
++                         tuning_params.path != FA_COOPMAT2 && k_type_eff == GGML_TYPE_F16 &&
++                         v_type_eff == GGML_TYPE_F16 && (int64_t) KV >= std::max<int64_t>(4096, ratio * (int64_t) hint);
 +    }
 +
 +    if ((N <= 8 || sparse_prefill) && qk_ratio > 1 && qk_ratio <= max_gqa &&

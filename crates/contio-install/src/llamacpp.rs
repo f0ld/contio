@@ -34,7 +34,7 @@ const REPO: &str = "https://github.com/ggml-org/llama.cpp.git";
 /// moved upstream) is skipped with a log line, never failing the install.
 const PATCHES: &[(&str, GpuApi, u64, &str)] = &[
     // Vulkan sparse flash attention for prompt reading, not just decode: Qwen4
-    // reads +30-57% faster at 32k-128k (docs/PERFORMANCE.md §7g)
+    // reads +27-56% faster at 32k-128k (docs/PERFORMANCE.md §7g)
     ("vulkan-sparse-prefill", GpuApi::Vulkan, 13005, include_str!("../patches/llama.cpp/vulkan-sparse-prefill.patch")),
 ];
 
