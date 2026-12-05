@@ -84,7 +84,11 @@ mirrored order, AC (2026-12-05), tok/s:
 The third drafted token is mostly rejected, and checking it is not free on this bandwidth-bound iGPU
 (each extra token can pull other experts). contio passes `--spec-draft-n-max 2` whenever MTP is on;
 `extra_args` overrides it. n-gram costs ~10% on repetitive JSON here, but these prompts have no edit
-task, where n-gram is the big win (table above). Qwen3.6 with 2 tokens: not re-measured yet.
+task, where n-gram is the big win (table above).
+
+Re-checked on b13005 (with the Qwen4 MTP fixes #33702/#33778), same method, tok/s mean of code / prose / JSON:
+Qwen4 MTP 24.5 (2 tokens, 64% accepted) vs 22.2 (3 tokens, 49%); Qwen3.6 n-gram + MTP 32.0 (2, 74%) vs
+31.2 (3, 62%), where 2 wins on prose (28.7 vs 25.3) and ties on code and JSON.
 
 ## 2. Faster long prompts
 
