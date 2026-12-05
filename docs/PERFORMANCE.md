@@ -69,6 +69,23 @@ Settings: per model `speculative = { ngram, mtp, draft }`; MTP only when the GGU
 `<arch>.nextn_predict_layers` > 0; a draft must be another installed GGUF with the same vocabulary and
 less than half the size. The catalog's Qwen3.6 entries point to the `-MTP-GGUF` repos.
 
+**MTP drafts 2 tokens, not llama.cpp's default 3.** Qwen4 35B-A3B (unsloth UD-Q4_K_XL, MTP layer in
+the main file), Vulkan b12969, through contio, 500 tokens per prompt, thinking off, 2 rounds in
+mirrored order, AC (2026-12-05), tok/s:
+
+| Method | mean | code | prose | JSON | drafts accepted |
+|---|---|---|---|---|---|
+| none | 18.4 | 18.4 | 18.5 | 18.4 | – |
+| n-gram + MTP, 3 | 20.6 (+12%) | 21.7 | 17.8 | 22.4 | 41% |
+| MTP, 3 | 21.3 (+16%) | 21.8 | 17.8 | 24.4 | 46% |
+| **MTP, 2** | **24.0 (+30%)** | **24.2** | **20.6** | **27.2** | **63%** |
+| n-gram + MTP, 2 | 23.1 (+26%) | 24.2 | 20.5 | 24.5 | 53% |
+
+The third drafted token is mostly rejected, and checking it is not free on this bandwidth-bound iGPU
+(each extra token can pull other experts). contio passes `--spec-draft-n-max 2` whenever MTP is on;
+`extra_args` overrides it. n-gram costs ~10% on repetitive JSON here, but these prompts have no edit
+task, where n-gram is the big win (table above). Qwen3.6 with 2 tokens: not re-measured yet.
+
 ## 2. Faster long prompts
 
 **2a Prompt cache across turns.** Works: llama-server picks the slot with the longest common prefix

@@ -9,6 +9,9 @@ use tokio::process::Command;
 
 use crate::{Backend, BackendError};
 
+/// Tokens MTP drafts per step (`--spec-draft-n-max`; llama.cpp's default is 3).
+const MTP_DRAFT_TOKENS: u32 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlamaRuntime {
     /// Directory containing `llama-server` (a GPU build also serves CPU).
@@ -139,7 +142,14 @@ impl LlamaCppBackend {
         if profile.kind == ModelKind::Chat
             && let Some(types) = Self::spec_types(profile)
         {
+            // MTP drafts 2 tokens, not llama.cpp's 3: the third is mostly rejected and
+            // checking it costs time on bandwidth-bound GPUs (Qwen4: +30% vs +16%,
+            // docs/PERFORMANCE.md §1b); extra_args can still set it
+            let mtp_len = types.contains("draft-mtp") && !profile.extra_args.iter().any(|x| x == "--spec-draft-n-max");
             a.extend(["--spec-type".into(), types]);
+            if mtp_len {
+                a.extend(["--spec-draft-n-max".into(), MTP_DRAFT_TOKENS.to_string()]);
+            }
             if let Some(d) = draft {
                 // on the model's own device
                 let gpu_layers = if profile.device == DeviceKind::Gpu { "999" } else { "0" };
@@ -444,9 +454,14 @@ mod tests {
         p.speculative.ngram = true;
         assert!(native_args(&p).contains("--spec-type ngram-simple --cache-type-k"), "before extra args");
         p.speculative.mtp = true;
-        assert!(native_args(&p).contains("--spec-type ngram-simple,draft-mtp"));
+        assert!(native_args(&p).contains("--spec-type ngram-simple,draft-mtp --spec-draft-n-max 2 "));
+        p.extra_args.extend(["--spec-draft-n-max".into(), "4".into()]);
+        let a = native_args(&p);
+        assert!(!a.contains("--spec-draft-n-max 2") && a.contains("--spec-draft-n-max 4"), "extra_args wins: {a}");
+        p.extra_args.truncate(p.extra_args.len() - 2);
         p.source = ModelSource::Gguf { path: plain, mmproj: None };
-        assert!(native_args(&p).contains("--spec-type ngram-simple "), "no MTP layers: MTP is skipped");
+        let a = native_args(&p);
+        assert!(a.contains("--spec-type ngram-simple ") && !a.contains("--spec-draft-n-max"), "no MTP layers: MTP is skipped: {a}");
         p.speculative.ngram = false;
         assert!(!native_args(&p).contains("--spec-type"));
         p.speculative = contio_core::model::Speculative { ngram: true, ..Default::default() };
