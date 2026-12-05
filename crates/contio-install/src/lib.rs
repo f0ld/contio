@@ -76,6 +76,9 @@ pub struct InstalledBackend {
     /// llama.cpp: what the build uses for GPU models (installs before ROCm support: Vulkan).
     #[serde(default)]
     pub gpu_api: GpuApi,
+    /// llama.cpp source builds: contio's patches applied on top of upstream (`patches/llama.cpp`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<String>,
     pub installed_at: u64,
 }
 
@@ -189,6 +192,7 @@ mod tests {
             image: None,
             prefix: None,
             gpu_api: GpuApi::Vulkan,
+            patches: Vec::new(),
             installed_at: 10,
         };
         std::fs::create_dir_all(&dir).unwrap();
@@ -205,6 +209,7 @@ mod tests {
             image: None,
             prefix: Some(flm_dir.join("prefix")),
             gpu_api: GpuApi::Vulkan,
+            patches: Vec::new(),
             installed_at: 20,
         };
         b.write_marker().unwrap();

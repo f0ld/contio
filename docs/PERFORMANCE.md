@@ -14,7 +14,7 @@ Reference model: Qwen3.6 35B-A3B UD-Q4_K_M (MoE, 3B active), `performance` power
 | 1b | Speculative decoding: MTP | writing | **shipped** v0.3.7 |
 | 1c | Speculative decoding: draft model | writing (dense models) | **shipped** v0.3.8 |
 | 2a | Prompt cache across turns | time to first token | measured: works; agent sessions are limited by 2d |
-| 2b | Larger prompt micro-batch | reading | measured: **not shipped** (slower at depth, crashed the GPU) |
+| 2b | Larger prompt micro-batch | reading | **shipped** for Vulkan (2048, b13005): +5–20% at every depth |
 | 2c | KV cache precision | memory, writing on Vulkan | **shipped** v0.3.8 |
 | 2d | ROCm for long contexts | reading deep in the context | shipped v0.3.6; **re-measured at depth: +30–59%** |
 | 2e | Power while serving | reading | **shipped** v0.3.8 |
@@ -106,6 +106,22 @@ effect (`cached_tokens`). Nothing to tune; what's left is the speed of reading t
 
 Larger batches only help an empty context and hurt where agents work.
 
+**Re-measured with b13005 (2026-12-05): shipped for Vulkan.** The numbers above were b12068, before
+the RDNA3 flash-attention rewrite (#31323). Now 2048 wins at every depth and ran to 128k without a GPU
+reset (the kernel's compute timeout is also longer now, `amdgpu.lockup_timeout=10000,60000`).
+llama-bench, 2048 read per depth, tok/s, single runs:
+
+| Model | ub | 0 | 32k | 64k | 96k | 128k |
+|---|---|---|---|---|---|---|
+| Qwen3.6 35B-A3B Q4_K_M | 512 | 512 | 317 | 229 | 185 | 150 |
+| Qwen3.6 35B-A3B Q4_K_M | **2048** | **617** | **376** | **274** | **194** | **158** |
+| Qwen4 35B-A3B UD-Q4_K_XL (b12969) | 512 | 426 | 256 | 207 | – | – |
+| Qwen4 35B-A3B UD-Q4_K_XL (b12969) | 1024 | 456 | 268 | 231 | – | – |
+| Qwen4 35B-A3B UD-Q4_K_XL (b12969) | **2048** | **469** | 263 | **234** | – | – |
+
+Memory: Qwen4 at 128k context needs +1.2 GB (1024) / +4.3 GB (2048) more GTT than 512. contio passes
+`--ubatch-size 2048` for GPU chat models on Vulkan; `extra_args` overrides it. ROCm stays at 512.
+
 **2c KV cache precision** (at 64k depth, 35B):
 
 | | reading | writing |
@@ -182,6 +198,7 @@ guesses until measured.
 | 7d | NPU reads, GPU writes (or NPU drafts) | reading / GPU free | very high | open |
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
+| 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +30–57% at 32k–128k; upstream open |
 
 Order: 5a–5c with 5d to see the effect, then 6a/6b for agent sessions, then 7a → 7b.
 
@@ -320,3 +337,34 @@ With the PR, Vulkan reads as fast as ROCm at 32k and faster at 64k, and it still
 K/V row lists are not needed (see 7a). ROCm's q8_0 KV cache costs 34%
 writing (2c); the HIP WMMA kernel is the same kind of work.
 **7f** Changes what the model sees: off by default, measured with the agentic workloads.
+
+**7g Vulkan sparse prompt reading for Qwen4 (2026-12-05).** Qwen4's QSA picks ~2050 cells per token
+(top 512 blocks of 4 + tail) and passes llama.cpp a sparse hint. Vulkan's sparse flash attention
+(upstream #28105) uses it only in the GQA layout, which llama.cpp takes for <= 8 tokens: decode and
+drafts. Prompt batches ran dense over the whole cache. Profile at 64k (b13004, ub 2048, per 2048-token
+batch): flash attention 64 ms at depth 0 -> 3503 ms at 64k, 80% of the slowdown.
+
+The patch (`crates/contio-install/patches/llama.cpp/vulkan-sparse-prefill.patch`, ~20 lines, no shader
+change) lets a large batch take the GQA layout when the sparse path applies (f16 K/V, cache >= 6x the
+hint; below that dense is faster). The shader already handles one token's heads per workgroup with
+its own index list. `GGML_VK_FA_SPARSE_PREFILL_DISABLE=1` turns it off,
+`GGML_VK_FA_SPARSE_PREFILL_RATIO` sets the threshold. Source builds from b13005 apply it.
+
+| Qwen4 reading, tok/s (ub 2048) | 0 | 32k | 64k | 128k |
+|---|---|---|---|---|
+| b13004 dense | 477 | 267 | 233 | 177 |
+| **b13004 + patch** | 473 | **346 (+30%)** | **320 (+37%)** | **277 (+57%)** |
+| (contio before: b12969, ub 512) | 432 | 249 | 205 | 166 |
+
+Writing is unchanged (decode already took the sparse path). Break-even (forced sparse vs dense):
+−6% at a 4k cache, −2% at 10k, +15% at 18k, hence the 6x threshold (~12k cells).
+
+Correctness: KL divergence vs dense over 8k positions at 8k–16k context (sparse forced from 4k):
+mean 0.0058, same top token 98.4%. Dense with ub 1024 instead of 2048 differs as much (0.0062,
+98.2%): QSA's selection depends on the batch shape. Perplexity at 32k: 2.2509 dense, 2.2487 sparse.
+Retrieval of 6 facts spread over a 61k-token code file: 6/6 both ways, identical answers.
+
+At 128k the remaining depth cost is split between the gather (1.45 s per batch: each token reads its
+own ~2050 K/V rows) and `LIGHTNING_INDEXER` (1.35 s, a scalar kernel at ~0.5 TFLOPS that could use
+the matrix cores). Next targets.
+

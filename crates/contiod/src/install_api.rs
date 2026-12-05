@@ -331,6 +331,7 @@ mod tests {
             image: Some("img".into()),
             prefix: None,
             gpu_api: GpuApi::Rocm,
+            patches: Vec::new(),
             installed_at: 1,
         };
         let llama = backend_from_installed(&b, &inst).unwrap();

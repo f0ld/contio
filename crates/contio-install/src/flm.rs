@@ -72,6 +72,7 @@ pub async fn install_flm(data_dir: &Path, method: Method, version: &str, ctx: &J
         image: None,
         gpu_api: GpuApi::default(),
         prefix: Some(prefix),
+        patches: Vec::new(),
         installed_at: now(),
     };
     installed.write_marker()?;

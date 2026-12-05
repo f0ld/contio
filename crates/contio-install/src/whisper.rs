@@ -50,6 +50,7 @@ pub async fn install_whisper(
         image: None,
         gpu_api: GpuApi::default(),
         prefix: None,
+        patches: Vec::new(),
         installed_at: now(),
     };
     installed.write_marker()?;

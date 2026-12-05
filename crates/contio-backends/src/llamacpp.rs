@@ -11,6 +11,8 @@ use crate::{Backend, BackendError};
 
 /// Tokens MTP drafts per step (`--spec-draft-n-max`; llama.cpp's default is 3).
 const MTP_DRAFT_TOKENS: u32 = 2;
+/// Micro-batch for GPU chat models on Vulkan (`--ubatch-size`; llama.cpp's default is 512).
+const VULKAN_UBATCH: u32 = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlamaRuntime {
@@ -130,6 +132,15 @@ impl LlamaCppBackend {
                     a.extend(["--threads".into(), t.to_string()]);
                 }
             }
+        }
+        // Vulkan reads prompts 3-13% faster with 2048-token micro-batches than llama.cpp's 512
+        // (+4.3 GB at 128k for Qwen4, docs/PERFORMANCE.md §2b); extra_args can still set it
+        if profile.kind == ModelKind::Chat
+            && profile.device == DeviceKind::Gpu
+            && self.config.gpu_api == GpuApi::Vulkan
+            && !profile.extra_args.iter().any(|x| x == "-ub" || x == "--ubatch-size")
+        {
+            a.extend(["--ubatch-size".into(), VULKAN_UBATCH.to_string()]);
         }
         if profile.device == DeviceKind::Gpu
             && let Some(n) = profile.tuning.cpu_moe_layers.filter(|&n| n > 0)
@@ -491,6 +502,18 @@ mod tests {
         p.tuning.kv_cache = Some(contio_core::model::KvCacheType::Q8_0);
         let a = native_args(&p);
         assert!(a.contains("--cache-type-k q8_0 --cache-type-v q8_0"), "{a}");
+    }
+
+    #[test]
+    fn vulkan_ubatch() {
+        let mut p = profile(DeviceKind::Gpu);
+        assert!(native_args(&p).contains("--n-gpu-layers 999 --ubatch-size 2048"));
+        let rocm = rocm_backend().args(&p, 1, "/m/q.gguf", None, None, "0.0.0.0").join(" ");
+        assert!(!rocm.contains("--ubatch-size"), "Vulkan only (ROCm got slower with 2048): {rocm}");
+        assert!(!native_args(&profile(DeviceKind::Cpu)).contains("--ubatch-size"), "GPU only");
+        p.extra_args = vec!["-ub".into(), "1024".into()];
+        let a = native_args(&p);
+        assert!(!a.contains("--ubatch-size") && a.ends_with("-ub 1024"), "extra_args wins: {a}");
     }
 
     #[test]

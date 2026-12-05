@@ -13,9 +13,10 @@ use crate::preflight::{self, LLAMACPP_ROCM_SOURCE_PACKAGES, LLAMACPP_SOURCE_PACK
 use crate::{BackendKind, InstalledBackend, Method, git_checkout, install_dir, now, run_logged};
 
 /// Default release for Vulkan builds: has the RDNA3/4 flash attention of
-/// upstream PR #31323 (docs/PERFORMANCE.md §7b), and since b12969 the Qwen4
-/// tokenizer (`qwen4` pre-tokenizer) and tool-call parsing (upstream #33626).
-pub const LLAMACPP_DEFAULT_VERSION: &str = "b12969";
+/// upstream PR #31323 (docs/PERFORMANCE.md §7b), the Qwen4 tokenizer and
+/// tool-call parsing (upstream #33626, b12969) and the Qwen4 MTP fixes
+/// (#33702, #33778, b13005). Source builds also get [`PATCHES`].
+pub const LLAMACPP_DEFAULT_VERSION: &str = "b13005";
 /// Default release for ROCm builds: tested in M0 (docs/spikes/m0-gpu.md); b12233
 /// reads ~5% slower (docs/PERFORMANCE.md §5a).
 pub const LLAMACPP_ROCM_DEFAULT_VERSION: &str = "b12068";
@@ -27,6 +28,48 @@ pub fn llamacpp_default_version(gpu_api: GpuApi) -> &'static str {
     }
 }
 const REPO: &str = "https://github.com/ggml-org/llama.cpp.git";
+
+/// contio's patches on top of upstream source builds: (name, GPU API, oldest
+/// release written against, diff). A patch that no longer applies (merged or
+/// moved upstream) is skipped with a log line, never failing the install.
+const PATCHES: &[(&str, GpuApi, u64, &str)] = &[
+    // Vulkan sparse flash attention for prompt reading, not just decode: Qwen4
+    // reads +30-57% faster at 32k-128k (docs/PERFORMANCE.md §7g)
+    ("vulkan-sparse-prefill", GpuApi::Vulkan, 13005, include_str!("../patches/llama.cpp/vulkan-sparse-prefill.patch")),
+];
+
+/// The patches for this build: matching GPU API and a release at or after the
+/// patch's base (named versions like `master` get them too).
+fn patches_for(version: &str, gpu_api: GpuApi) -> impl Iterator<Item = &'static (&'static str, GpuApi, u64, &'static str)> {
+    let build = build_number(version);
+    PATCHES.iter().filter(move |(_, api, since, _)| *api == gpu_api && build.is_none_or(|b| b >= *since))
+}
+
+/// Applies [`PATCHES`] to a fresh checkout; returns the names applied.
+async fn apply_patches(src: &Path, dir: &Path, version: &str, gpu_api: GpuApi, ctx: &JobCtx) -> Result<Vec<String>, String> {
+    let mut applied = Vec::new();
+    for (name, _, _, diff) in patches_for(version, gpu_api) {
+        let file = dir.join(format!("{name}.patch"));
+        tokio::fs::write(&file, diff).await.map_err(|e| e.to_string())?;
+        let git = |check: bool| {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(src).arg("apply");
+            if check {
+                c.arg("--check");
+            }
+            c.arg(&file);
+            c
+        };
+        if run_logged(ctx, &mut git(true)).await.is_err() {
+            ctx.log(&format!("patch {name} doesn't apply to {version}; building without it"));
+            continue;
+        }
+        ctx.step(&format!("applying patch {name}"));
+        run_logged(ctx, &mut git(false)).await?;
+        applied.push((*name).to_owned());
+    }
+    Ok(applied)
+}
 const RELEASES_API: &str = "https://api.github.com/repos/ggml-org/llama.cpp/releases/tags";
 const IMAGE: &str = "ghcr.io/ggml-org/llama.cpp";
 
@@ -91,11 +134,16 @@ pub async fn install_llamacpp(
         image: None,
         prefix: None,
         gpu_api,
+        patches: Vec::new(),
         installed_at: 0,
     };
 
     match method {
-        Method::Source => installed.bin_dir = Some(build_from_source(version, &dir, gpu_api, ctx).await?),
+        Method::Source => {
+            let (bin, patches) = build_from_source(version, &dir, gpu_api, ctx).await?;
+            installed.bin_dir = Some(bin);
+            installed.patches = patches;
+        }
         Method::Prebuilt if gpu_api == GpuApi::Rocm => return Err(NO_PREBUILT_ROCM.into()),
         Method::Prebuilt => installed.bin_dir = Some(install_prebuilt(http, data_dir, version, &dir, ctx).await?),
         Method::Podman => {
@@ -166,10 +214,16 @@ fn next_link(link: Option<&str>) -> Option<String> {
     l.contains(r#"rel="next""#).then(|| format!("https://ghcr.io{}", &l[start..end]))
 }
 
-async fn build_from_source(version: &str, dir: &Path, gpu_api: GpuApi, ctx: &JobCtx) -> Result<PathBuf, String> {
+async fn build_from_source(
+    version: &str,
+    dir: &Path,
+    gpu_api: GpuApi,
+    ctx: &JobCtx,
+) -> Result<(PathBuf, Vec<String>), String> {
     let src = dir.join("src");
     let build = dir.join("build");
     git_checkout(ctx, REPO, version, &src).await?;
+    let patches = apply_patches(&src, dir, version, gpu_api, ctx).await?;
     let mut configure = Command::new("cmake");
     configure.arg("-S").arg(&src).arg("-B").arg(&build).args([
         "-G",
@@ -207,7 +261,7 @@ async fn build_from_source(version: &str, dir: &Path, gpu_api: GpuApi, ctx: &Job
     .await?;
     let bin = build.join("bin");
     smoke_test(&bin, ctx).await?;
-    Ok(bin)
+    Ok((bin, patches))
 }
 
 async fn install_prebuilt(
@@ -298,6 +352,18 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patches_by_api_and_release() {
+        let names = |v, api| patches_for(v, api).map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(names("b13005", GpuApi::Vulkan), ["vulkan-sparse-prefill"]);
+        assert_eq!(names("master", GpuApi::Vulkan), ["vulkan-sparse-prefill"], "named versions get them too");
+        assert!(names("b12969", GpuApi::Vulkan).is_empty(), "older than the patch base");
+        assert!(names("b13005", GpuApi::Rocm).is_empty(), "Vulkan only");
+        for (name, _, _, diff) in PATCHES {
+            assert!(diff.starts_with("diff --git "), "{name}: a git diff");
+        }
+    }
 
     #[test]
     fn image_refs() {
