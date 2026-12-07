@@ -177,7 +177,8 @@ the gain. Revisit if Vulkan's flash attention gets fixed and the two trade place
 
 Where the time goes (35B, ROCm): reading a prompt at depth 0 uses ~15% of the GPU's FP16 peak, and
 attention cuts it to a third by 96k (584 → 197 tok/s). Writing (23 tok/s, ~2 GB read per token) runs
-at ~40% of the ~120 GB/s bandwidth ceiling, so it is limited by kernels, not memory. An agent session
+at about half of the 89.6 GB/s the memory can deliver (DDR5-5600 SO-DIMMs, 2 × 64 bit; the best
+GPU kernels reach ~82 GB/s). An agent session
 unloaded after its idle TTL costs a full re-read: ~8 min for 100k tokens. Gains below marked *est.* are
 guesses until measured.
 
@@ -206,6 +207,7 @@ guesses until measured.
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
 | 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +27–56% at 32k–128k; upstream open |
 | 8a | Decode-tuned quant: dense projections q8_0 → q6_K (Qwen4) | writing | low | **in the catalog**: +7.6% writing, KLD +0.001 |
+| 8b | Matrix–vector kernel tuning and fusion (ggml-vulkan) | writing | med | measured: **≤ 1.5%**, the kernels already reach > 90% of the memory bandwidth |
 
 Order: 5a–5c with 5d to see the effect, then 6a/6b for agent sessions, then 7a → 7b.
 
@@ -383,7 +385,7 @@ the matrix cores). Next targets.
 
 
 **8a Decode-tuned Qwen4 quant (2026-12-07).** Writing one token on the 890M takes 54 ms and reads
-3.10 GB of weights (~57 GB/s, under half of the ~120 GB/s ceiling). Qwen4 reads 8 of 256 experts
+3.10 GB of weights (~57 GB/s; DDR5-5600 gives 89.6 GB/s in theory, ~82 GB/s to the best kernels). Qwen4 reads 8 of 256 experts
 per token but every dense projection in full, and UD-Q4_K_XL keeps those at q8_0: ~7% of the file,
 ~60% of the bytes per token. Unsloth's whole ladder does this (UD-Q4_K_M too, with a q8_0 output
 layer on top): it optimizes quality per file size, where the dense part is cheap.
@@ -416,3 +418,23 @@ method and `tensor-types.txt` to reproduce it with `llama-quantize --allow-requa
 --tensor-type-file`). Next for writing: the matrix–vector kernels themselves reach only 60–80 GB/s
 on several of these shapes (ggml-vulkan tuning, upstream), and ~10 ms per token go to ~2200 small
 dispatches (fusion, #33745/#33412/#33710 open upstream).
+
+**8b Matrix–vector kernels and fusion (2026-12-07): nothing left to gain.** The memory is 2 × 64 GB
+DDR5-5600 SO-DIMM: 89.6 GB/s in theory. Measured on Qwen4's decode shapes (`test-backend-ops perf`,
+one token), the matrix–vector kernels already read at 72–80 GB/s, the large ones at ~82 GB/s
+(> 90% of the theoretical rate). A grid over ggml-vulkan's tuning knobs (rows per workgroup for
+q8_0 / K-quants / MUL_MAT_ID, larger workgroups as on NVIDIA and Intel, the integer-dot path for
+q8_0), two passes in reversed order: no setting beats the default by more than the run-to-run noise
+(median 2.3% per shape); larger workgroups cost 4–9%. The only candidate, the integer-dot path for
+q8_0 (`GGML_VK_FORCE_MMVQ=1`), gives +0.9% in the model (tg128 18.68 vs 18.52, 4 interleaved rounds).
+
+The open fusion PRs #33710 (Qwen4 hc_post) and #33745 (fused MoE expert kernels) cut the dispatches
+per token from 2207 to 1927 and pass all tests, but writing speed moves by at most +1.5% (tg128, 3
+interleaved rounds, both Qwen4 files): launch overhead is not the bottleneck here.
+
+Where a token's 54 ms go (UD-Q4_K_XL): 3.10 GB of weights at the theoretical 89.6 GB/s would be
+34.6 ms (28.9 tok/s); at the ~82 GB/s the best kernels reach, 37.8 ms; the matrix–vector kernels
+as they run take 44.5 ms (many are short, 15–30 µs, and don't reach full speed); ~10 ms go to the
+serial chain of small operations per layer (GDN, norms, routing, copies). Writing speed now comes
+from fewer bytes per token (8a), more tokens per weight read (MTP, several slots) and, longer term,
+fewer small dependent steps per layer.

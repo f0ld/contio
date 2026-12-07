@@ -29,7 +29,7 @@ contio is a Rust desktop app and background service for running local LLMs on a 
 | CPU | AMD Ryzen AI 9 HX 370: 12C/24T (4× Zen 5 + 8× Zen 5c), AVX-512 | llama.cpp CPU backend; thread pinning to the Zen 5 cores matters |
 | iGPU | Radeon 890M: RDNA 3.5, 16 CU, `gfx1150` | Vulkan (RADV) or ROCm/HIP |
 | NPU | XDNA 2 (~50 TOPS), `amdxdna` driver loaded, `/dev/accel/accel0` present | Needs XRT plus an NPU-capable runtime (see §5.3) |
-| Memory | **128 GB** LPDDR5x, unified. Currently split **64 GB VRAM carve-out (GPU)** and **64 GB system RAM (CPU/NPU)** | Two memory pools to track separately (§4.3, §7.2). Bandwidth (~120 GB/s) is shared and caps decode speed |
+| Memory | **128 GB** DDR5-5600 (2 × 64 GB SO-DIMM), unified. Currently split **64 GB VRAM carve-out (GPU)** and **64 GB system RAM (CPU/NPU)** | Two memory pools to track separately (§4.3, §7.2). Bandwidth (89.6 GB/s theoretical, ~82 GB/s reached by the best GPU kernels) is shared and caps decode speed |
 | OS | Fedora 44, kernel 7.2, GNOME, Rust 1.99, podman available | |
 
 **Key performance fact:** token generation is memory-bandwidth-bound. A rough ceiling is `tok/s ≈ bandwidth / bytes-read-per-token`. Example: an 8B Q4 model (~5 GB) tops out around 20–25 tok/s on any device. **MoE models** are the sweet spot for this machine. With 64 GB per pool, large MoE models fit: e.g. a 30B-A3B model at Q8 easily, and 100B+ MoE models at ~4-bit only just (a 120B MoE at MXFP4 is ~63 GB, right at the GPU pool's limit; a split between GPU and CPU pools is an option). The GUI should show this estimate before download.
