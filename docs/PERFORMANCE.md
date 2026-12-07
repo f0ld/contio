@@ -203,6 +203,7 @@ guesses until measured.
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
 | 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +27–56% at 32k–128k; upstream open |
+| 8a | Decode-tuned quant: dense projections q8_0 → q6_K (Qwen4) | writing | low | **in the catalog**: +7.6% writing, KLD +0.001 |
 
 Order: 5a–5c with 5d to see the effect, then 6a/6b for agent sessions, then 7a → 7b.
 
@@ -378,3 +379,38 @@ At 128k the remaining depth cost is split between the gather (1.45 s per batch: 
 own ~2050 K/V rows) and `LIGHTNING_INDEXER` (1.35 s, a scalar kernel at ~0.5 TFLOPS that could use
 the matrix cores). Next targets.
 
+
+**8a Decode-tuned Qwen4 quant (2026-12-07).** Writing one token on the 890M takes 54 ms and reads
+3.10 GB of weights (~57 GB/s, under half of the ~120 GB/s ceiling). Qwen4 reads 8 of 256 experts
+per token but every dense projection in full, and UD-Q4_K_XL keeps those at q8_0: ~7% of the file,
+~60% of the bytes per token. Unsloth's whole ladder does this (UD-Q4_K_M too, with a q8_0 output
+layer on top): it optimizes quality per file size, where the dense part is cheap.
+
+Requantizing groups of dense tensors to q6_K one at a time (KLD vs Unsloth's Q8_0 over 2 × 16k
+tokens of code and of prose; the original UD-Q4_K_XL is at 0.0122 / 0.0142, a micro-batch change
+alone gives ~0.0068):
+
+| group → q6_K | saved per token | ΔKLD code | ΔKLD prose |
+|---|---|---|---|
+| `attn_qkv_gate` | 0.183 GB | +0.0009 | +0.0007 |
+| `ssm_out`, `ssm_beta_alpha` | 0.062 GB | +0.0005 | +0.0003 |
+| shared experts | 0.030 GB | +0.0006 | +0.0006 |
+| attention q/k/v/o | 0.066 GB | +0.0012 | +0.0020 |
+| hyper-connections `hc_*` | 0.083 GB | +0.0019 | +0.0022 |
+| all of them | 0.424 GB | +0.0030 | +0.0048 |
+
+The catalog variant takes the first two groups (90 tensors, everything else byte-identical):
+
+| | UD-Q4_K_XL | decode-tuned | all dense q6_K |
+|---|---|---|---|
+| writing (tg128, b13005, `-r 3`) | 18.49 | **19.90 (+7.6%)** | 20.97 (+13.4%) |
+| with MTP (2 drafts, one code prompt) | 25.8–26.0 | 26.6–27.3 | – |
+| KLD vs Q8_0, code / prose | 0.0122 / 0.0142 | 0.0134 / 0.0151 | 0.0152 / 0.0190 |
+| same top token, code / prose | 97.64 / 96.17% | 97.57 / 96.19% | 97.20 / 95.73% |
+| retrieval, 6 facts at 61k | 6/6 | 6/6, identical answer | 6/6 |
+
+Published as `f0ld-dev/Qwen4-35B-A3B-UD-Q4_K_XL-qkvssm-Q6K-GGUF` (Apache-2.0, model card with the
+method and `tensor-types.txt` to reproduce it with `llama-quantize --allow-requantize
+--tensor-type-file`). Next for writing: the matrix–vector kernels themselves reach only 60–80 GB/s
+on several of these shapes (ggml-vulkan tuning, upstream), and ~10 ms per token go to ~2200 small
+dispatches (fusion, #33745/#33412/#33710 open upstream).

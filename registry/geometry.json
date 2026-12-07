@@ -168,6 +168,19 @@
   "reasoning": false,
   "probed": "phi-4-Q4_K_M.gguf"
  },
+ "f0ld-dev/Qwen4-35B-A3B-UD-Q4_K_XL-qkvssm-Q6K-GGUF": {
+  "arch": "qwen4exp",
+  "context_length": 1048576,
+  "params": 56376690560,
+  "kv": {
+   "full_bytes_per_token": 20480,
+   "swa_bytes_per_token": 0,
+   "swa_window": 0
+  },
+  "tools": true,
+  "reasoning": true,
+  "probed": "Qwen4-35B-A3B-qkvssm-UD-Q4_K_XL.gguf"
+ },
  "ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF": {
   "arch": "nemotron_h_moe",
   "context_length": 1048576,
@@ -570,6 +583,19 @@
   "tools": true,
   "reasoning": true,
   "probed": "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+ },
+ "unsloth/Qwen4-35B-A3B-GGUF": {
+  "arch": "qwen4exp",
+  "context_length": 1048576,
+  "params": 56376690560,
+  "kv": {
+   "full_bytes_per_token": 20480,
+   "swa_bytes_per_token": 0,
+   "swa_window": 0
+  },
+  "tools": true,
+  "reasoning": true,
+  "probed": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
  },
  "unsloth/gemma-4-12b-it-GGUF": {
   "arch": "gemma4",

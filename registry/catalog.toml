@@ -117,6 +117,27 @@ summary = "Transcription and translation to English (/v1/audio/transcriptions) v
 # --- Qwen -----------------------------------------------------------------------
 
 [[models]]
+id = "qwen4-35b-a3b-decode"
+family = "qwen"
+name = "Qwen4 35B-A3B (decode-tuned)"
+repo = "f0ld-dev/Qwen4-35B-A3B-UD-Q4_K_XL-qkvssm-Q6K-GGUF"
+active_b = 3
+recommended = "UD-Q4_K_XL"
+context = 32768
+tags = ["code"]
+notes = "Recommended on bandwidth-limited GPUs like the Radeon 890M: Unsloth's UD-Q4_K_XL with 90 dense projections at q6_K instead of q8_0, +7.6% writing for a KLD increase of ~0.001; top-token agreement unchanged (docs/PERFORMANCE.md §8a)."
+
+[[models]]
+id = "qwen4-35b-a3b"
+family = "qwen"
+name = "Qwen4 35B-A3B"
+repo = "unsloth/Qwen4-35B-A3B-GGUF"
+active_b = 3
+recommended = "UD-Q4_K_XL"
+context = 32768
+tags = ["code"]
+
+[[models]]
 id = "qwen3.8-27b"
 family = "qwen"
 name = "Qwen3.8 27B"
