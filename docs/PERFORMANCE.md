@@ -67,7 +67,9 @@ MTP 350 (−6%) tok/s on Vulkan; ROCm 453 → 431 (−5%) with both. A draft mod
 
 Settings: per model `speculative = { ngram, mtp, draft }`; MTP only when the GGUF has
 `<arch>.nextn_predict_layers` > 0; a draft must be another installed GGUF with the same vocabulary and
-less than half the size. The catalog's Qwen3.6 entries point to the `-MTP-GGUF` repos.
+less than half the size. The catalog's Qwen3.6 entries point to the `-MTP-GGUF` repos. Catalog
+entries turn on what was measured best at install (`speculative` in `registry/catalog.toml`): MTP for
+Qwen4, MTP + n-gram for Qwen3.6 35B-A3B; MTP only when the downloaded GGUF has the layers.
 
 **MTP drafts 2 tokens, not llama.cpp's default 3.** Qwen4 35B-A3B (unsloth UD-Q4_K_XL, MTP layer in
 the main file), Vulkan b12969, through contio, 500 tokens per prompt, thinking off, 2 rounds in

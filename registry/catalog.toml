@@ -15,6 +15,8 @@
 #   context      default context when installing (capped at the model maximum)
 #   tags         extra capabilities not visible in the template, e.g. "code"
 #   flm          FastFlowLM tags for the same model on the NPU
+#   speculative  speculative decoding turned on at install: "mtp" (only if the GGUF has
+#                MTP layers) and/or "ngram"; only what was measured (docs/PERFORMANCE.md §1)
 
 [[families]]
 id = "qwen"
@@ -125,6 +127,7 @@ active_b = 3
 recommended = "UD-Q4_K_XL"
 context = 32768
 tags = ["code"]
+speculative = ["mtp"]
 notes = "Recommended on bandwidth-limited GPUs like the Radeon 890M: Unsloth's UD-Q4_K_XL with 90 dense projections at q6_K instead of q8_0, +7.6% writing for a KLD increase of ~0.001; top-token agreement unchanged (docs/PERFORMANCE.md §8a)."
 
 [[models]]
@@ -136,6 +139,7 @@ active_b = 3
 recommended = "UD-Q4_K_XL"
 context = 32768
 tags = ["code"]
+speculative = ["mtp"]
 
 [[models]]
 id = "qwen3.8-27b"
@@ -156,7 +160,8 @@ recommended = "UD-Q4_K_XL"
 context = 32768
 tags = ["code"]
 flm = ["qwen3.6-moe:35b-a3b"]
-notes = "Fastest capable agent model on the Radeon 890M (docs/spikes/m0-gpu.md). MTP variant: turn on speculative decoding (MTP + n-gram) under Expert → Performance (docs/PERFORMANCE.md)."
+speculative = ["mtp", "ngram"]
+notes = "Fastest capable agent model on the Radeon 890M (docs/spikes/m0-gpu.md). Installs with speculative decoding (MTP + n-gram) on; change it under Expert → Performance (docs/PERFORMANCE.md)."
 
 [[models]]
 id = "qwen3.6-27b"

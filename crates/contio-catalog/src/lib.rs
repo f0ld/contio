@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 const CATALOG_TOML: &str = include_str!("../../../registry/catalog.toml");
 const GEOMETRY_JSON: &str = include_str!("../../../registry/geometry.json");
 
+/// Methods a catalog entry may turn on (`speculative`); a draft model can't be preset.
+pub const SPECULATIVE: [&str; 2] = ["mtp", "ngram"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Family {
@@ -64,6 +67,10 @@ pub struct CatalogModel {
     /// FastFlowLM tags of the same model (NPU).
     #[serde(default)]
     pub flm: Vec<String>,
+    /// Speculative decoding to turn on for a new install: `mtp` (only if the
+    /// downloaded GGUF has MTP layers) and/or `ngram` (docs/PERFORMANCE.md §1).
+    #[serde(default)]
+    pub speculative: Vec<String>,
     #[serde(default)]
     pub notes: Option<String>,
     /// whisper.cpp model stem in `repo`, e.g. `large-v3-turbo` for `ggml-large-v3-turbo*.bin`.
@@ -152,6 +159,9 @@ impl Catalog {
             if !file.families.iter().any(|f| f.id == m.family) {
                 return Err(format!("`{}` has unknown family `{}`", m.id, m.family));
             }
+            if let Some(s) = m.speculative.iter().find(|s| !SPECULATIVE.contains(&s.as_str())) {
+                return Err(format!("`{}` has unknown speculative method `{s}` (allowed: {})", m.id, SPECULATIVE.join(", ")));
+            }
             m.geometry = geometry.remove(&m.repo);
         }
         Ok(Self { families: file.families, models })
@@ -185,6 +195,8 @@ mod tests {
         let q = c.model("qwen3.6-35b-a3b").unwrap();
         assert_eq!(q.default_context(), 32768);
         assert_eq!(q.capabilities(true), ["tools", "reasoning", "vision", "code"]);
+        assert_eq!(c.model("qwen4-35b-a3b-decode").unwrap().speculative, ["mtp"], "measured: MTP alone beats MTP + n-gram on Qwen4");
+        assert_eq!(c.model("qwen3.6-35b-a3b").unwrap().speculative, ["mtp", "ngram"]);
         let e = c.model("embeddinggemma-300m").unwrap();
         assert_eq!(e.kind, ModelKind::Embedding);
         assert!(e.capabilities(false).is_empty(), "embedding models don't advertise chat features");
@@ -197,6 +209,8 @@ mod tests {
         assert!(Catalog::parse(&format!("{fam}{model}{model}"), "{}").unwrap_err().contains("duplicate"));
         let orphan = model.replace("family='f'", "family='nope'");
         assert!(Catalog::parse(&format!("{fam}{orphan}"), "{}").unwrap_err().contains("unknown family"));
+        let spec = format!("{model}speculative=['mtp','eagle']\n");
+        assert!(Catalog::parse(&format!("{fam}{spec}"), "{}").unwrap_err().contains("unknown speculative method `eagle`"));
         let c = Catalog::parse(&format!("{fam}{model}"), "{}").unwrap();
         assert_eq!(c.models[0].default_context(), 8192);
         assert!(c.models[0].geometry.is_none());

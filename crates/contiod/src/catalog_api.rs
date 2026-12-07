@@ -306,6 +306,13 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Speculative decoding a catalog entry turns on for a new install
+/// (`speculative` in catalog.toml); MTP only when the downloaded GGUF has the layers.
+fn catalog_speculative(entry: &CatalogModel, gguf: &Path) -> Speculative {
+    let on = |m: &str| entry.speculative.iter().any(|s| s == m);
+    Speculative { ngram: on("ngram"), mtp: on("mtp") && contio_backends::has_mtp(gguf), draft: None }
+}
+
 /// Where a Hugging Face file is stored locally.
 pub fn hf_path(models_dir: &Path, repo: &str, file: &str) -> PathBuf {
     models_dir.join("hf").join(repo).join(file)
@@ -801,11 +808,13 @@ async fn install_gguf(
         profile.origin = Some(ModelOrigin { catalog: entry.map(|e| e.id.clone()), repo: Some(repo), quant: Some(label.clone()) });
         return register(state, profile, req.id.as_deref(), &base, &label, ctx);
     }
+    let speculative = entry.map(|e| catalog_speculative(e, &path)).unwrap_or_default();
     let mut profile = ModelProfile::new(
         String::new(),
         ModelSource::Gguf { path, mmproj: mmproj.as_ref().map(|m| hf_path(&models_dir, &repo, &m.path)) },
         device,
     );
+    profile.speculative = speculative;
     let geometry = entry.and_then(|e| e.geometry.as_ref());
     let max_ctx = geometry.and_then(|g| g.context_length).unwrap_or(u32::MAX);
     profile.kind = entry.map_or(ModelKind::Chat, |e| e.kind);
@@ -1175,6 +1184,15 @@ mod tests {
         assert_eq!(shards.len(), 3);
         assert_eq!(shards[2], Path::new("/m/x-00003-of-00003.gguf"));
         assert_eq!(shard_paths(Path::new("/m/x.gguf")), [Path::new("/m/x.gguf")]);
+    }
+
+    #[test]
+    fn catalog_speculative_needs_mtp_layers_for_mtp() {
+        let catalog = Catalog::builtin();
+        let missing = Path::new("/nonexistent/model.gguf");
+        let q36 = catalog_speculative(catalog.model("qwen3.6-35b-a3b").unwrap(), missing);
+        assert!(q36.ngram && !q36.mtp, "n-gram as listed, MTP dropped: no MTP layers in this file");
+        assert!(catalog_speculative(catalog.model("qwen3.5-9b").unwrap(), missing).is_off(), "nothing listed, nothing on");
     }
 
     fn view(label: &str, recommended: bool, gpu: Verdict) -> QuantView {
