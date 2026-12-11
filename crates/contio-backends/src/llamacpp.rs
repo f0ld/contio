@@ -116,7 +116,15 @@ impl LlamaCppBackend {
             a.extend(["--mmproj".into(), m.to_owned()]);
         }
         match profile.kind {
-            ModelKind::Chat => {}
+            // one request at a time; llama-server queues the rest. Its default 4 slots share one
+            // KV pool, so overlapping agent prompts overflowed it (65k + 53k + 14k > 130k: all three
+            // failed) and decode stalled at <0.5 t/s behind other slots' prefill chunks. Earlier
+            // conversations come back from the RAM prompt cache. extra_args can still set it
+            ModelKind::Chat => {
+                if !profile.extra_args.iter().any(|x| x == "-np" || x == "--parallel") {
+                    a.extend(["--parallel".into(), "1".into()]);
+                }
+            }
             kind => {
                 a.push(if kind == ModelKind::Embedding { "--embedding" } else { "--reranking" }.into());
                 // non-causal models need a whole input in one micro-batch
@@ -514,6 +522,18 @@ mod tests {
         p.extra_args = vec!["-ub".into(), "1024".into()];
         let a = native_args(&p);
         assert!(!a.contains("--ubatch-size") && a.ends_with("-ub 1024"), "extra_args wins: {a}");
+    }
+
+    #[test]
+    fn chat_serves_one_request_at_a_time() {
+        let mut p = profile(DeviceKind::Gpu);
+        assert!(native_args(&p).contains("--parallel 1"));
+        p.extra_args = vec!["-np".into(), "2".into()];
+        let a = native_args(&p);
+        assert!(!a.contains("--parallel") && a.ends_with("-np 2"), "extra_args wins: {a}");
+        p.extra_args.clear();
+        p.kind = ModelKind::Embedding;
+        assert!(!native_args(&p).contains("--parallel"), "chat models only");
     }
 
     #[test]
