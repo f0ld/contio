@@ -1,0 +1,34 @@
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/lightning_indexer.comp b/ggml/src/ggml-vulkan/vulkan-shaders/lightning_indexer.comp
+index 56e8d1862..179f0a676 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/lightning_indexer.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/lightning_indexer.comp
+@@ -53,7 +53,10 @@ layout(push_constant) uniform PushConstants {
+ };
+ 
+ // the row padding keeps the keys of consecutive invocations in distinct banks
+-shared f16vec4 k_tile[BK][HEAD_SIZE / 4 + 1];
++// a flat array with the row stride spelled out: the same layout as k_tile[BK][HEAD_SIZE / 4 + 1],
++// but RADV compiles the 2D indexing much worse (the kernel runs ~2x faster this way on RDNA3.5)
++#define K_STRIDE (HEAD_SIZE / 4 + 1)
++shared f16vec4 k_tile[BK * K_STRIDE];
+ shared f16vec4 q_tile[BT][HEAD_SIZE / 4];
+ shared float   w_tile[BT];
+ 
+@@ -92,7 +95,7 @@ void main() {
+             }
+         }
+ 
+-        k_tile[r][c4] = f16vec4(v);
++        k_tile[r * K_STRIDE + c4] = f16vec4(v);
+     }
+ 
+     const uint kl = tid % BK;
+@@ -133,7 +136,7 @@ void main() {
+         }
+ 
+         [[unroll]] for (uint c4 = 0; c4 < HEAD_SIZE / 4; ++c4) {
+-            const f16vec4 kv = k_tile[kl][c4];
++            const f16vec4 kv = k_tile[kl * K_STRIDE + c4];
+             [[unroll]] for (uint j = 0; j < TPI; ++j) {
+                 const f16vec4 qv = q_tile[tl + j * TS][c4];
+                 qk[j] += float(dot(kv, qv));

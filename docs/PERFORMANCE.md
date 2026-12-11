@@ -206,6 +206,7 @@ guesses until measured.
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
 | 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +27–56% at 32k–128k; upstream open |
+| 7h | Qwen4 indexer kernel: flat key tile + matrix cores (Vulkan) | reading at depth | med | **patched** in contio's source builds: +4% / +6% / +12% at 32k / 64k / 128k |
 | 8a | Decode-tuned quant: dense projections q8_0 → q6_K (Qwen4) | writing | low | **in the catalog**: +7.6% writing, KLD +0.001 |
 | 8b | Matrix–vector kernel tuning and fusion (ggml-vulkan) | writing | med | measured: **≤ 1.5%**, the kernels already reach > 90% of the memory bandwidth |
 
@@ -383,6 +384,32 @@ At 128k the remaining depth cost is split between the gather (1.45 s per batch: 
 own ~2050 K/V rows) and `LIGHTNING_INDEXER` (1.35 s, a scalar kernel at ~0.5 TFLOPS that could use
 the matrix cores). Next targets.
 
+
+**7h Qwen4 indexer on Vulkan (2026-12-07).** At 128k the `LIGHTNING_INDEXER` (QSA's key scoring) took
+1.35 s of a 7.7 s prompt batch. Two patches on top of 7g, both in contio's source builds:
+
+- `vulkan-indexer-1d`: the scalar kernel declares its key tile as a flat array with the row stride
+  spelled out instead of `k_tile[BK][HEAD_SIZE / 4 + 1]`. Same memory layout, but RADV compiles the
+  2D indexing much worse: the kernel runs ~1.7–2x faster (64k keys × 2048 tokens: 242 → 141 ms).
+  Decode and devices without matrix cores use this kernel too.
+- `vulkan-indexer-cm1`: a coopmat (KHR cooperative matrix, 16×16×16 f16 → f32) variant for prompt
+  batches of 32+ tokens, 64 tokens × 64 keys per workgroup, ~52 KiB shared memory; the scalar kernel
+  stays for decode. `GGML_VK_DISABLE_LIGHTNING_INDEXER_CM1=1` turns it off.
+
+Split in two so the small one keeps applying when upstream changes the shader (#33937 touches the
+same lines). Reading, tok/s (b13005 + 7g, ub 2048, pp2048, mean of 2 interleaved runs; the original
+indexer column is the 7g `-r 3` run):
+
+| depth | original indexer | + 1d | **+ 1d + cm1** |
+|---|---|---|---|
+| 32k | 344.3 | 350.9 (+1.9%) | **357.7 (+3.9%)** |
+| 64k | 317.5 | 328.1 (+3.3%) | **338.0 (+6.4%)** |
+| 128k | 275.2 | 297.2 (+8.0%) | **309.1 (+12.3%)** |
+
+Correctness (cm1 vs scalar, same binary): `test-backend-ops -o LIGHTNING_INDEXER` 264/264 both ways;
+KLD over 2 × 16k tokens 0.0061 code / 0.0077 prose, same top token 98.2 / 97.5% (a micro-batch change
+alone: 0.0067 / 0.0068, 98.1 / 97.6%); retrieval of 6 facts at 61k: 6/6, identical answers. With the
+indexer down to ~5% of a 128k batch, the rest is weight matmuls and the sparse gather (7g).
 
 **8a Decode-tuned Qwen4 quant (2026-12-07).** Writing one token on the 890M takes 54 ms and reads
 3.10 GB of weights (~57 GB/s; DDR5-5600 gives 89.6 GB/s in theory, ~82 GB/s to the best kernels). Qwen4 reads 8 of 256 experts
