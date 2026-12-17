@@ -1,0 +1,91 @@
+# Builds a signed AppImage for every push to main and publishes it as the
+# rolling pre-release "edge" (tag `edge`, moved to the built commit), with
+# latest.json for the in-app updater's edge channel. Its version is the next
+# patch release with an edge suffix (0.4.4-edge.<run>), so it updates over the
+# latest release and the next release updates over it. Release commits are
+# skipped: their tag builds the stable release (release.yml).
+name: edge
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "learn/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: edge
+  cancel-in-progress: true
+
+jobs:
+  appimage:
+    if: ${{ !startsWith(github.event.head_commit.message, 'Release v') }}
+    # the oldest supported Ubuntu, as in release.yml
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: System packages (Tauri on Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev patchelf file
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/gui/package-lock.json
+
+      - name: Edge version
+        run: |
+          base=$(sed -nE '0,/^version = "([0-9]+)\.([0-9]+)\.([0-9]+)"/s//\1 \2 \3/p' Cargo.toml)
+          read -r major minor patch <<< "$base"
+          v="$major.$minor.$((patch + 1))-edge.${{ github.run_number }}"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          scripts/set-version.sh "$v"
+
+      - name: Daemon and CLI (bundled next to the GUI)
+        run: |
+          cargo build --release --locked -p contiod -p contio-cli
+          mkdir -p apps/gui/src-tauri/binaries
+          for b in contiod contio; do
+            cp "target/release/$b" "apps/gui/src-tauri/binaries/$b-x86_64-unknown-linux-gnu"
+          done
+
+      - name: AppImage (signed for the in-app updater)
+        working-directory: apps/gui
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          npm ci
+          npx tauri build --bundles appimage \
+            --config '{"bundle":{"externalBin":["binaries/contiod","binaries/contio"]}}'
+
+      - name: Publish as the edge pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          appimage=$(ls target/release/bundle/appimage/*.AppImage)
+          name=$(basename "$appimage")
+          # CHANGELOG.md's Unreleased section is what edge brings over the last release
+          { scripts/changelog-section.sh Unreleased; echo; echo "Built from ${GITHUB_SHA::8}."; } > notes.md
+          scripts/updater-manifest.sh "$VERSION" "$appimage" \
+            "https://github.com/${{ github.repository }}/releases/download/edge/$name" notes.md > latest.json
+
+          git tag -f edge "$GITHUB_SHA"
+          git push -f origin refs/tags/edge
+          if gh release view edge > /dev/null 2>&1; then
+            for a in $(gh release view edge --json assets --jq '.assets[].name'); do
+              gh release delete-asset edge "$a" -y
+            done
+            gh release edit edge --prerelease --title "contio edge $VERSION" --notes-file notes.md
+          else
+            gh release create edge --prerelease --title "contio edge $VERSION" --notes-file notes.md --verify-tag
+          fi
+          gh release upload edge "$appimage" "$appimage.sig" latest.json --clobber

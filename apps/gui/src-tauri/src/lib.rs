@@ -14,6 +14,7 @@
 //! ```
 
 mod service;
+mod updater;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -284,8 +285,18 @@ fn launch_daemon(own: &OwnDaemon) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(OwnDaemon(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![daemon_info, daemon_start, daemon_stop, service_set])
+        .invoke_handler(tauri::generate_handler![
+            daemon_info,
+            daemon_start,
+            daemon_stop,
+            service_set,
+            updater::update_status,
+            updater::update_set_channel,
+            updater::update_check,
+            updater::update_install
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             // systemctl and a version check can take a moment: not on the UI thread

@@ -6,6 +6,7 @@
   import { jobs, startJobPolling } from "$lib/jobs.svelte";
   import { live, startLive } from "$lib/live.svelte";
   import { daemonStart, isDesktop } from "$lib/desktop";
+  import { startUpdateChecks, updates } from "$lib/updates.svelte";
 
   let starting = $state(false);
   async function start() {
@@ -24,9 +25,11 @@
   onMount(() => {
     const stopLive = startLive();
     const stopJobs = startJobPolling();
+    const stopUpdates = startUpdateChecks();
     return () => {
       stopLive();
       stopJobs();
+      stopUpdates();
     };
   });
 
@@ -54,6 +57,9 @@
       </a>
     {/each}
   </nav>
+  {#if updates.available}
+    <a class="update" href="/settings#updates" title="See what it brings in Settings">Update to {updates.available.version}</a>
+  {/if}
   <span class="conn {live.conn}" title={DAEMON_URL}>
     {live.conn === "open" ? "connected" : live.conn === "connecting" ? "connecting…" : "daemon offline"}
   </span>
@@ -111,6 +117,19 @@
     color: white;
     font-size: 0.75rem;
     text-align: center;
+  }
+  .update {
+    font-size: 0.85rem;
+    white-space: nowrap;
+    color: var(--accent);
+    text-decoration: none;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    padding: 0.1rem 0.6rem;
+  }
+  .update:hover {
+    background: var(--accent);
+    color: white;
   }
   .conn {
     font-size: 0.85rem;

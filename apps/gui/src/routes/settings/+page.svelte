@@ -5,6 +5,9 @@
   import type { Settings } from "$lib/types";
   import { daemonInfo, daemonStart, daemonStop, isDesktop, serviceSet, type DaemonInfo } from "$lib/desktop";
   import { live } from "$lib/live.svelte";
+  import { updates } from "$lib/updates.svelte";
+  import { renderChangelog } from "$lib/changelog";
+  import type { UpdateChannel } from "$lib/desktop";
 
   const desktop = isDesktop();
   let info = $state<DaemonInfo | null>(null);
@@ -106,6 +109,76 @@
   {#if error}<p class="error-text">{error}</p>{/if}
 </section>
 
+<section class="card" id="updates">
+  <h2>Updates</h2>
+  {#if !desktop}
+    <p class="sub">Updates are available in the desktop app.</p>
+  {:else if !updates.status}
+    <p class="sub">Checking…</p>
+  {:else}
+    <div class="row">
+      <span>Version <b>{updates.status.current}</b></span>
+      <span class="spacer"></span>
+      <label class="inline" for="update-channel">Channel</label>
+      <select
+        id="update-channel"
+        value={updates.status.channel}
+        disabled={updates.checking || updates.installing}
+        onchange={(e) => updates.setChannel(e.currentTarget.value as UpdateChannel)}
+      >
+        <option value="stable">Stable (releases)</option>
+        <option value="edge">Edge (every change on main)</option>
+      </select>
+      <button disabled={updates.checking || updates.installing} onclick={() => updates.check()}>
+        {updates.checking ? "Checking…" : "Check now"}
+      </button>
+    </div>
+
+    {#if updates.available}
+      <div class="update-box">
+        <div class="row">
+          <span class="pill fits">update available</span>
+          <b>{updates.available.version}</b>
+          {#if updates.available.date}<span class="sub">{updates.available.date}</span>{/if}
+          <span class="spacer"></span>
+          <button
+            class="primary"
+            disabled={updates.installing || !updates.status.can_update}
+            onclick={() => updates.install()}
+          >
+            {updates.installing ? "Downloading and installing…" : "Update and restart"}
+          </button>
+        </div>
+        {#if updates.available.notes}
+          <div class="notes">{@html renderChangelog(updates.available.notes)}</div>
+        {:else}
+          <p class="sub">No changelog for this version.</p>
+        {/if}
+        {#if !updates.status.can_update}
+          <p class="sub">
+            This build can't replace itself (it isn't running as the AppImage). Download the new version from
+            <code>github.com/f0ld/contio/releases</code>.
+          </p>
+        {/if}
+      </div>
+    {:else if updates.checkedAt && !updates.error}
+      <p class="sub">Up to date (checked {updates.checkedAt.toLocaleTimeString()}).</p>
+    {/if}
+
+    {#if updates.status.whats_new}
+      <details>
+        <summary>What's new in {updates.status.current}</summary>
+        <div class="notes">{@html renderChangelog(updates.status.whats_new)}</div>
+      </details>
+    {/if}
+    <p class="sub">
+      Updates are signed: the app only installs builds signed with contio's release key. After an update the app
+      restarts and gives the background service the new daemon.
+    </p>
+  {/if}
+  {#if updates.error}<p class="error-text">{updates.error}</p>{/if}
+</section>
+
 {#if settings}
   <section class="card">
     <h2><span class="badge">Expert</span> Performance</h2>
@@ -159,5 +232,31 @@
   }
   p {
     margin: 0.5rem 0 0;
+  }
+  .inline {
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+  .update-box {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.25rem 0.9rem 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+  details {
+    margin-top: 0.5rem;
+  }
+  summary {
+    cursor: pointer;
+  }
+  .notes :global(h4) {
+    margin: 0.75rem 0 0.25rem;
+    font-size: 0.95rem;
+  }
+  .notes :global(ul) {
+    margin: 0.25rem 0;
+    padding-left: 1.2rem;
+    display: grid;
+    gap: 0.3rem;
   }
 </style>

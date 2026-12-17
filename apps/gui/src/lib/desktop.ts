@@ -20,3 +20,28 @@ export const daemonInfo = () => invoke<DaemonInfo>("daemon_info");
 export const daemonStart = () => invoke<DaemonInfo>("daemon_start");
 export const daemonStop = () => invoke<DaemonInfo>("daemon_stop");
 export const serviceSet = (enabled: boolean) => invoke<DaemonInfo>("service_set", { enabled });
+
+// App updates (Settings → Updates): signed AppImages from GitHub releases
+// (stable) or the rolling edge build of main.
+export type UpdateChannel = "stable" | "edge";
+
+export interface UpdateStatus {
+  current: string;
+  channel: UpdateChannel;
+  /** Running as an AppImage, so updates can be installed. */
+  can_update: boolean;
+  /** CHANGELOG.md section of this version. */
+  whats_new: string | null;
+}
+
+export interface AvailableUpdate {
+  version: string;
+  notes: string | null;
+  date: string | null;
+}
+
+export const updateStatus = () => invoke<UpdateStatus>("update_status");
+export const updateSetChannel = (channel: UpdateChannel) => invoke<UpdateStatus>("update_set_channel", { channel });
+export const updateCheck = () => invoke<AvailableUpdate | null>("update_check");
+/** Downloads, verifies and installs the update, then restarts the app. */
+export const updateInstall = () => invoke<void>("update_install");

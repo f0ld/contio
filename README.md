@@ -22,6 +22,11 @@ Background service → Run in the background**: it installs `contiod` as a syste
 service (binaries in `~/.local/share/contio/bin`, refreshed when you start a newer
 AppImage). Start/Stop are there too, and in the header when the daemon is offline.
 
+**Updates:** Settings → Updates checks GitHub at start and every 6 hours, shows what a new version
+brings (from `CHANGELOG.md`) and installs it with **Update and restart**. Channel **Stable** follows
+the releases, **Edge** every change on `main`. The app only installs AppImages signed with contio's
+release key, and it gives the background service the new daemon after an update.
+
 Inference backends (llama.cpp, whisper.cpp, FastFlowLM) are set up from the app the first time
 a model needs them; NPU support needs the XRT runtime (`docs/spikes/m0-npu.md`).
 
@@ -36,10 +41,18 @@ Optional config: `~/.config/contio/config.toml` (`docs/config.example.toml`).
 
 ## Releases
 
+Add an entry under **Unreleased** in `CHANGELOG.md` with each user-visible change. Then:
+
 ```bash
-scripts/release.sh 0.4.0              # sets the version everywhere, commits, tags v0.4.0
-git push origin main v0.4.0           # GitHub Actions builds the AppImage and publishes the release
+scripts/release.sh 0.4.0              # sets the version everywhere, dates the changelog, commits, tags v0.4.0
+git push origin main v0.4.0           # GitHub Actions builds the signed AppImage and publishes the release
 ```
+
+Every push to `main` also builds the rolling pre-release `edge` (`.github/workflows/edge.yml`) for
+the app's Edge channel. Both workflows sign the AppImage for the updater; they need the repository
+secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and the public key in
+`apps/gui/src-tauri/tauri.conf.json` (`plugins.updater.pubkey`). A local `npx tauri build` needs the
+key too; `npm run tauri dev` doesn't.
 
 ## Performance
 

@@ -1,6 +1,8 @@
-# Builds the AppImage for a pushed version tag (v1.2.3) and publishes it as a
-# GitHub release. Cut releases with scripts/release.sh. Can also be started by
-# hand for an existing tag: gh workflow run release.yml -f tag=v1.2.3
+# Builds the signed AppImage for a pushed version tag (v1.2.3) and publishes it
+# as a GitHub release, with CHANGELOG.md's section as notes and latest.json for
+# the in-app updater (stable channel). Cut releases with scripts/release.sh.
+# Can also be started by hand for an existing tag:
+#   gh workflow run release.yml -f tag=v1.2.3
 name: release
 
 on:
@@ -56,8 +58,11 @@ jobs:
             cp "target/release/$b" "apps/gui/src-tauri/binaries/$b-x86_64-unknown-linux-gnu"
           done
 
-      - name: AppImage
+      - name: AppImage (signed for the in-app updater)
         working-directory: apps/gui
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           npm ci
           npx tauri build --bundles appimage \
@@ -68,4 +73,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           appimage=$(ls target/release/bundle/appimage/*.AppImage)
-          gh release create "$TAG" "$appimage" --title "contio $TAG" --generate-notes --verify-tag
+          name=$(basename "$appimage")
+          # the version's CHANGELOG.md section is the release notes and the updater's notes
+          scripts/changelog-section.sh "${TAG#v}" > notes.md
+          [[ -s notes.md ]] || echo "See the commits since the previous release." > notes.md
+          scripts/updater-manifest.sh "${TAG#v}" "$appimage" \
+            "https://github.com/${{ github.repository }}/releases/download/$TAG/$name" notes.md > latest.json
+          gh release create "$TAG" "$appimage" "$appimage.sig" latest.json \
+            --title "contio $TAG" --notes-file notes.md --verify-tag
