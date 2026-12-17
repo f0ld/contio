@@ -53,7 +53,9 @@ const PATCHES: &[Patch] = &[
     ("vulkan-indexer-cm1", GpuApi::Vulkan, 13005, Some(13171), include_str!("../patches/llama.cpp/vulkan-indexer-cm1.patch")),
     // the matrix cores on top of #33937's reworked shader (f16 and f32 variants): a variant of the f16
     // one, +3% reading at 64k and +6% at 128k on b13404 (docs/PERFORMANCE.md §7h)
-    ("vulkan-indexer-cm1-fp16", GpuApi::Vulkan, 13171, None, include_str!("../patches/llama.cpp/vulkan-indexer-cm1-fp16.patch")),
+    ("vulkan-indexer-cm1-fp16", GpuApi::Vulkan, 13171, None, include_str!("../patches/llama.cpp/vulkan-indexer-cm1-fp16.patch")),    // the medium matmul tile for quantized weights with k <= 512 on AMD (Qwen4's hyper-connection
+    // up projection has k = 256): +2% reading at 0-64k on b13404 (docs/PERFORMANCE.md §7j)
+    ("vulkan-mmq-small-k", GpuApi::Vulkan, 13345, None, include_str!("../patches/llama.cpp/vulkan-mmq-small-k.patch")),
 ];
 
 /// The patches for this build: matching GPU API and a release in the patch's
@@ -387,7 +389,12 @@ mod tests {
             ["vulkan-sparse-prefill-gqa-group", "vulkan-indexer-cm1-fp16"],
             "after #33267, flat key tile upstream"
         );
-        assert_eq!(names("b13404", GpuApi::Vulkan), ["qwen4exp-rows-group-2", "vulkan-indexer-cm1-fp16"], "Vulkan row lists upstream");
+        assert_eq!(names("b13305", GpuApi::Vulkan), ["qwen4exp-rows-group-2", "vulkan-indexer-cm1-fp16"], "Vulkan row lists upstream");
+        assert_eq!(
+            names("b13404", GpuApi::Vulkan),
+            ["qwen4exp-rows-group-2", "vulkan-indexer-cm1-fp16", "vulkan-mmq-small-k"],
+            "k passed to the tile selector from b13345"
+        );
         assert_eq!(names("master", GpuApi::Vulkan), names("b13404", GpuApi::Vulkan), "named versions skip retired patches");
         assert!(names("b12969", GpuApi::Vulkan).is_empty(), "older than the patch base");
         assert!(names("b13005", GpuApi::Rocm).is_empty(), "Vulkan only");

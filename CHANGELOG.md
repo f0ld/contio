@@ -18,6 +18,8 @@ Settings → Updates.
 - Qwen4 reads long prompts faster on Vulkan again with the indexer on the GPU's matrix cores, ported to
   the current llama.cpp: +3% at 64k and +6% at 128k. Reinstall the llama.cpp backend to get it
   (`contio backends install llama.cpp --method source`).
+- Prompts read about 2% faster on AMD GPUs (Vulkan): short matrix multiplications with quantized
+  weights use a better-suited tile size. Also needs the backend reinstall.
 
 ## [0.4.3] - 2026-12-17
 

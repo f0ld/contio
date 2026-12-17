@@ -208,6 +208,7 @@ guesses until measured.
 | 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | superseded by upstream K/V row lists (#34421, b13305) and 7i; the patch is retired from b13305 |
 | 7h | Qwen4 indexer kernel: flat key tile + matrix cores (Vulkan) | reading at depth | med | flat key tile upstream (#33937, b13171); matrix cores **patched**, ported to b13404: +3% / +6% at 64k / 128k |
 | 7i | Qwen4 K/V row lists: 2 prompt tokens per list instead of 8 (Vulkan) | reading at depth | low | **patched** in contio's source builds (b13404): +10–24% at 8k–128k over the b13005 build; upstream draft #34959 |
+| 7j | Medium matmul tile for quantized weights with short k (Vulkan, AMD) | reading | low | **patched** (b13404): +2% at 0–64k |
 | 8a | Decode-tuned quant: dense projections q8_0 → q6_K (Qwen4) | writing | low | **in the catalog**: +7.6% writing, KLD +0.001 |
 | 8b | Matrix–vector kernel tuning and fusion (ggml-vulkan) | writing | med | measured: **≤ 1.5%**, the kernels already reach > 90% of the memory bandwidth |
 
@@ -455,6 +456,30 @@ The patch alone is +4% at 8k and +11–14% at 32k–128k over b13404 (same with 
 upstream since b13005 (row lists on Vulkan, the flat indexer tile, epilogue fusion #33412). Output vs
 upstream: KLD 0.0066 (1 sequence) / 0.0074 (2 sequences, `-kvu`), the same as two correct paths;
 identical across runs.
+
+**7j Matmul tile for short k (2026-12-17).** After 7h/7i, a 2048-token batch at 64k spends 24% in dense
+matmuls. Two of them run at ~3 TFLOPS instead of the ~7 of the big projections: Qwen4's hyper-connection
+down/inject (q8_0, 260 × 8192) and up (q8_0, 8192 × 256) projections, 79 times each per batch. The
+Vulkan backend picks the matmul tile from m and n only; its selector has a `k` parameter, but it was
+always passed 0 and no selector reads it. For 2048 tokens that is the large 128 × 128 tile, which is
+slow for a short k (few loop iterations to hide the loads).
+
+A sweep over q8_0 / q4_K / q6_K / f16 weights, m 2048 and 8192, n 512 and 2048, k 128–4096 (in-model
+timing via `GGML_VK_PERF_LOGGER`; `test-backend-ops perf` overlaps repeated runs and flatters these
+shapes by 35–60%): on the integer-dot path the medium tile is faster up to k = 512 (−2 to −28% for
+q8_0 and q4_K, q6_K about even) and slower from k = 1024; f16 wants the large tile. The patch
+`vulkan-mmq-small-k` passes k to the selector for the integer-dot matmul and picks the medium tile at
+k ≤ 512 on AMD. `test-backend-ops` MUL_MAT 3013/3013, MUL_MAT_ID 1663/1663. contio's b13404 build
+(with 7h and 7i), llama-bench, 2048 read per depth, alternating runs, tok/s:
+
+| depth | before | **with 7j** |
+|---|---|---|
+| 0 | 530.4 / 535.7 | **542.1 / 546.6 (+2.1%)** |
+| 32k | 416.0 | **422.2 (+1.5%)** |
+| 64k | 396.1 | **402.5 (+1.6%)** |
+
+Tried and dropped: splitting the 260-row matmul into 256 + 4 rows (−1.5%: the small one reads the
+whole input again), and ub 4096 instead of 2048 (+0.7–0.8% at 32k/64k, nothing at 0, for more memory).
 
 **8a Decode-tuned Qwen4 quant (2026-12-07).** Writing one token on the 890M takes 54 ms and reads
 3.10 GB of weights (~57 GB/s; DDR5-5600 gives 89.6 GB/s in theory, ~82 GB/s to the best kernels). Qwen4 reads 8 of 256 experts
