@@ -226,7 +226,7 @@
   .toggle input {
     margin-top: 0.25rem;
   }
-  .toggle span {
+  .toggle > span {
     display: grid;
     gap: 0.2rem;
   }

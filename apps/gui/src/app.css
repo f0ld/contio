@@ -22,9 +22,12 @@
   font-size: 15px;
   color: var(--text);
   background: var(--bg);
+  /* native controls (and the open select list) follow the theme */
+  color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
+    color-scheme: dark;
     --bg: #15171c;
     --card: #1e2128;
     --text: #e6e8ec;
@@ -101,6 +104,34 @@ textarea {
   padding: 0.3rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+}
+/* WebKitGTK draws native selects with the GTK theme (light in a dark app); draw our own */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 1.8rem;
+  background-color: var(--bg);
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 0.95rem) 55%,
+    calc(100% - 0.6rem) 55%;
+  background-size: 0.35rem 0.35rem;
+  background-repeat: no-repeat;
+  cursor: pointer;
+}
+select:hover:not(:disabled),
+select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+select option {
   background: var(--card);
   color: var(--text);
 }
