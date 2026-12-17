@@ -15,9 +15,10 @@ use crate::{BackendKind, InstalledBackend, Method, git_checkout, install_dir, no
 /// Default release for Vulkan builds: has the RDNA3/4 flash attention of
 /// upstream PR #31323 (docs/PERFORMANCE.md §7b), the Qwen4 tokenizer and
 /// tool-call parsing (upstream #33626, b12969) and the Qwen4 MTP fixes
-/// (#33702, #33778, b13005) and the RDNA3/4 flash attention flip tuning for
-/// large micro-batches (#33683, b13045). Source builds also get [`PATCHES`].
-pub const LLAMACPP_DEFAULT_VERSION: &str = "b13045";
+/// (#33702, #33778, b13005), the RDNA3/4 flash attention flip tuning for
+/// large micro-batches (#33683, b13045) and Qwen4's K/V row lists on Vulkan
+/// (#34421, b13305). Source builds also get [`PATCHES`].
+pub const LLAMACPP_DEFAULT_VERSION: &str = "b13404";
 /// Default release for ROCm builds: tested in M0 (docs/spikes/m0-gpu.md); b12233
 /// reads ~5% slower (docs/PERFORMANCE.md §5a).
 pub const LLAMACPP_ROCM_DEFAULT_VERSION: &str = "b12068";
@@ -31,33 +32,44 @@ pub fn llamacpp_default_version(gpu_api: GpuApi) -> &'static str {
 const REPO: &str = "https://github.com/ggml-org/llama.cpp.git";
 
 /// contio's patches on top of upstream source builds: (name, GPU API, oldest
-/// release written against, diff). A patch that no longer applies (merged or
-/// moved upstream) is skipped with a log line, never failing the install.
-const PATCHES: &[(&str, GpuApi, u64, &str)] = &[
+/// release written against, first release that no longer needs it, diff). A
+/// patch that no longer applies (merged or moved upstream) is skipped with a log
+/// line, never failing the install.
+type Patch = (&'static str, GpuApi, u64, Option<u64>, &'static str);
+const PATCHES: &[Patch] = &[
     // Vulkan sparse flash attention for prompt reading, not just decode: Qwen4
     // reads +27-56% faster at 32k-128k (docs/PERFORMANCE.md §7g)
-    ("vulkan-sparse-prefill", GpuApi::Vulkan, 13005, include_str!("../patches/llama.cpp/vulkan-sparse-prefill.patch")),
+    ("vulkan-sparse-prefill", GpuApi::Vulkan, 13005, Some(13053), include_str!("../patches/llama.cpp/vulkan-sparse-prefill.patch")),
     // the same change for releases after upstream #33267 (GQA grouping rewrote the gate line);
-    // exactly one of the two applies, the other is skipped
-    ("vulkan-sparse-prefill-gqa-group", GpuApi::Vulkan, 13046, include_str!("../patches/llama.cpp/vulkan-sparse-prefill-gqa-group.patch")),
+    // from b13305 Qwen4 reads through K/V row lists on Vulkan (upstream #34421) and never takes this path
+    ("vulkan-sparse-prefill-gqa-group", GpuApi::Vulkan, 13046, Some(13305), include_str!("../patches/llama.cpp/vulkan-sparse-prefill-gqa-group.patch")),
+    // Qwen4 prompts share one K/V row list per 2 tokens instead of 8: from 32k up the attention
+    // reads prompts 11-14% faster (docs/PERFORMANCE.md §7i, upstream draft #34959)
+    ("qwen4exp-rows-group-2", GpuApi::Vulkan, 13305, None, include_str!("../patches/llama.cpp/qwen4exp-rows-group-2.patch")),
     // Qwen4's LIGHTNING_INDEXER: a flat key tile (RADV compiles the 2D array badly), +8% reading
-    // at 128k; then the matrix cores for prompt batches, +4% more. Two patches, so the small one
-    // keeps applying when upstream changes the shader (docs/PERFORMANCE.md §7h)
-    ("vulkan-indexer-1d", GpuApi::Vulkan, 13005, include_str!("../patches/llama.cpp/vulkan-indexer-1d.patch")),
-    ("vulkan-indexer-cm1", GpuApi::Vulkan, 13005, include_str!("../patches/llama.cpp/vulkan-indexer-cm1.patch")),
+    // at 128k, upstream since #33937 (b13171); then the matrix cores for prompt batches, +4% more.
+    // Two patches, so the small one keeps applying when upstream changes the shader (docs/PERFORMANCE.md §7h)
+    ("vulkan-indexer-1d", GpuApi::Vulkan, 13005, Some(13171), include_str!("../patches/llama.cpp/vulkan-indexer-1d.patch")),
+    ("vulkan-indexer-cm1", GpuApi::Vulkan, 13005, None, include_str!("../patches/llama.cpp/vulkan-indexer-cm1.patch")),
 ];
 
-/// The patches for this build: matching GPU API and a release at or after the
-/// patch's base (named versions like `master` get them too).
-fn patches_for(version: &str, gpu_api: GpuApi) -> impl Iterator<Item = &'static (&'static str, GpuApi, u64, &'static str)> {
+/// The patches for this build: matching GPU API and a release in the patch's
+/// range. Named versions like `master` get the patches that upstream still needs.
+fn patches_for(version: &str, gpu_api: GpuApi) -> impl Iterator<Item = &'static Patch> {
     let build = build_number(version);
-    PATCHES.iter().filter(move |(_, api, since, _)| *api == gpu_api && build.is_none_or(|b| b >= *since))
+    PATCHES.iter().filter(move |(_, api, since, until, _)| {
+        *api == gpu_api
+            && match build {
+                Some(b) => b >= *since && until.is_none_or(|u| b < u),
+                None => until.is_none(),
+            }
+    })
 }
 
 /// Applies [`PATCHES`] to a fresh checkout; returns the names applied.
 async fn apply_patches(src: &Path, dir: &Path, version: &str, gpu_api: GpuApi, ctx: &JobCtx) -> Result<Vec<String>, String> {
     let mut applied = Vec::new();
-    for (name, _, _, diff) in patches_for(version, gpu_api) {
+    for (name, _, _, _, diff) in patches_for(version, gpu_api) {
         let file = dir.join(format!("{name}.patch"));
         tokio::fs::write(&file, diff).await.map_err(|e| e.to_string())?;
         let git = |check: bool| {
@@ -368,14 +380,17 @@ mod tests {
         assert_eq!(names("b13005", GpuApi::Vulkan), ["vulkan-sparse-prefill", "vulkan-indexer-1d", "vulkan-indexer-cm1"], "in this order");
         assert_eq!(names("b13045", GpuApi::Vulkan), names("b13005", GpuApi::Vulkan), "before upstream #33267");
         assert_eq!(
-            names("master", GpuApi::Vulkan),
-            ["vulkan-sparse-prefill", "vulkan-sparse-prefill-gqa-group", "vulkan-indexer-1d", "vulkan-indexer-cm1"],
-            "named versions try both sparse variants"
+            names("b13171", GpuApi::Vulkan),
+            ["vulkan-sparse-prefill-gqa-group", "vulkan-indexer-cm1"],
+            "after #33267, flat key tile upstream"
         );
+        assert_eq!(names("b13404", GpuApi::Vulkan), ["qwen4exp-rows-group-2", "vulkan-indexer-cm1"], "Vulkan row lists upstream");
+        assert_eq!(names("master", GpuApi::Vulkan), names("b13404", GpuApi::Vulkan), "named versions skip retired patches");
         assert!(names("b12969", GpuApi::Vulkan).is_empty(), "older than the patch base");
         assert!(names("b13005", GpuApi::Rocm).is_empty(), "Vulkan only");
-        for (name, _, _, diff) in PATCHES {
+        for (name, _, since, until, diff) in PATCHES {
             assert!(diff.starts_with("diff --git "), "{name}: a git diff");
+            assert!(until.is_none_or(|u| u > *since), "{name}: an empty release range");
         }
     }
 

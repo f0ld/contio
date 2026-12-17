@@ -205,8 +205,9 @@ guesses until measured.
 | 7d | NPU reads, GPU writes (or NPU drafts) | reading / GPU free | very high | open |
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
-| 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | **patched** in contio's source builds: +27–56% at 32k–128k; upstream open |
-| 7h | Qwen4 indexer kernel: flat key tile + matrix cores (Vulkan) | reading at depth | med | **patched** in contio's source builds: +4% / +6% / +12% at 32k / 64k / 128k |
+| 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | superseded by upstream K/V row lists (#34421, b13305) and 7i; the patch is retired from b13305 |
+| 7h | Qwen4 indexer kernel: flat key tile + matrix cores (Vulkan) | reading at depth | med | flat key tile upstream (#33937, b13171); matrix cores: patch needs a port to b13404, skipped until then |
+| 7i | Qwen4 K/V row lists: 2 prompt tokens per list instead of 8 (Vulkan) | reading at depth | low | **patched** in contio's source builds (b13404): +10–24% at 8k–128k over the b13005 build; upstream draft #34959 |
 | 8a | Decode-tuned quant: dense projections q8_0 → q6_K (Qwen4) | writing | low | **in the catalog**: +7.6% writing, KLD +0.001 |
 | 8b | Matrix–vector kernel tuning and fusion (ggml-vulkan) | writing | med | measured: **≤ 1.5%**, the kernels already reach > 90% of the memory bandwidth |
 
@@ -410,6 +411,33 @@ Correctness (cm1 vs scalar, same binary): `test-backend-ops -o LIGHTNING_INDEXER
 KLD over 2 × 16k tokens 0.0061 code / 0.0077 prose, same top token 98.2 / 97.5% (a micro-batch change
 alone: 0.0067 / 0.0068, 98.1 / 97.6%); retrieval of 6 facts at 61k: 6/6, identical answers. With the
 indexer down to ~5% of a 128k batch, the rest is weight matmuls and the sparse gather (7g).
+
+**7i Qwen4 row lists, 2 prompt tokens per list (2026-12-17).** Upstream now reads Qwen4's QSA
+selection through K/V row lists on Vulkan too (#34421, b13305), which replaces 7g. A prompt shares one
+list per 8 tokens, and flash attention computes every token over the union of the group's picks: at
+64k that is ~2.9x one token's selection, so most of the work is masked out again. One list per token
+is limited by memory instead; 2 per list balances the two and was the fastest size at every depth on
+the 890M (sweep, profile and correctness in upstream issue #34958 and draft PR #34959). The patch
+`qwen4exp-rows-group-2` changes that constant; decode keeps one list per token.
+
+contio's default Vulkan build moves to b13404 with this patch (the 7h matrix-core patch no longer
+applies there and is skipped). Against the installed b13005 + 7g build, llama-bench, ub 2048, f16 K/V,
+`-r 3`, same session, tok/s:
+
+| test | b13005 + 7g | **b13404 + 7i** |
+|---|---|---|
+| fresh 4k prompt | 481.5 | **502.6 (+4.4%)** |
+| fresh 16k prompt | 415.6 | **459.2 (+10.5%)** |
+| 2048 read at 8k | 411.8 | **453.5 (+10.1%)** |
+| 2048 read at 32k | 350.0 | **410.6 (+17.3%)** |
+| 2048 read at 64k | 320.3 | **383.9 (+19.8%)** |
+| 2048 read at 128k | 281.2 | **349.2 (+24.2%)** |
+| writing at 32k (tg128, `-r 1`) | 17.12 | **17.82 (+4.1%)** |
+
+The patch alone is +4% at 8k and +11–14% at 32k–128k over b13404 (same with a q8_0 cache); the rest is
+upstream since b13005 (row lists on Vulkan, the flat indexer tile, epilogue fusion #33412). Output vs
+upstream: KLD 0.0066 (1 sequence) / 0.0074 (2 sequences, `-kvu`), the same as two correct paths;
+identical across runs.
 
 **8a Decode-tuned Qwen4 quant (2026-12-07).** Writing one token on the 890M takes 54 ms and reads
 3.10 GB of weights (~57 GB/s; DDR5-5600 gives 89.6 GB/s in theory, ~82 GB/s to the best kernels). Qwen4 reads 8 of 256 experts
