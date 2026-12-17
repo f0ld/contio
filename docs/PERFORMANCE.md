@@ -206,7 +206,7 @@ guesses until measured.
 | 7e | Expert usage from own traffic: prune or quantize cold experts | writing, memory | high | open |
 | 7f | Opt-in context hygiene (collapse superseded tool outputs) | tokens per turn | med | open |
 | 7g | Vulkan sparse flash attention for prompt reading (Qwen4 QSA) | reading at depth | med | superseded by upstream K/V row lists (#34421, b13305) and 7i; the patch is retired from b13305 |
-| 7h | Qwen4 indexer kernel: flat key tile + matrix cores (Vulkan) | reading at depth | med | flat key tile upstream (#33937, b13171); matrix cores: patch needs a port to b13404, skipped until then |
+| 7h | Qwen4 indexer kernel: flat key tile + matrix cores (Vulkan) | reading at depth | med | flat key tile upstream (#33937, b13171); matrix cores **patched**, ported to b13404: +3% / +6% at 64k / 128k |
 | 7i | Qwen4 K/V row lists: 2 prompt tokens per list instead of 8 (Vulkan) | reading at depth | low | **patched** in contio's source builds (b13404): +10–24% at 8k–128k over the b13005 build; upstream draft #34959 |
 | 8a | Decode-tuned quant: dense projections q8_0 → q6_K (Qwen4) | writing | low | **in the catalog**: +7.6% writing, KLD +0.001 |
 | 8b | Matrix–vector kernel tuning and fusion (ggml-vulkan) | writing | med | measured: **≤ 1.5%**, the kernels already reach > 90% of the memory bandwidth |
@@ -411,6 +411,23 @@ Correctness (cm1 vs scalar, same binary): `test-backend-ops -o LIGHTNING_INDEXER
 KLD over 2 × 16k tokens 0.0061 code / 0.0077 prose, same top token 98.2 / 97.5% (a micro-batch change
 alone: 0.0067 / 0.0068, 98.1 / 97.6%); retrieval of 6 facts at 61k: 6/6, identical answers. With the
 indexer down to ~5% of a 128k batch, the rest is weight matmuls and the sparse gather (7g).
+
+**7h on b13404 (2026-12-17).** Upstream's rework for GPUs without f16 (#33937) builds the indexer in an
+f16 and an f32 variant, so the matrix-core patch no longer applied. `vulkan-indexer-cm1-fp16` adds it as a
+variant of the f16 one (releases from b13171; `vulkan-indexer-cm1` stays for older ones). Same binary with
+and without `GGML_VK_DISABLE_LIGHTNING_INDEXER_CM1=1`, b13404 with upstream's 8 tokens per row list, ub 2048,
+f16, `-r 3`, RAM cooled to 60 °C (128k: 50 °C) before each run:
+
+| depth | scalar indexer | **matrix cores** |
+|---|---|---|
+| 32k | 365.3 | **370.0 (+1.3%)** |
+| 64k | 329.9 | **340.9 (+3.3%)** |
+| 128k | 302.1 | **320.7 (+6.2%)** |
+
+In contio's own build (b13404 with 7i's 2 tokens per list), the same comparison gives 381.0 → **392.0 (+2.9%)** at 64k and 346.6 → **366.9 (+5.9%)** at 128k. The indexer itself at 64k: 35.4 → 18.4 ms per layer. Kernel alone (`test-backend-ops perf`, 682 shapes):
+1.2–1.5x median for batches of 32+ tokens, up to 1.7x with large caches; decode unchanged. Correctness:
+`test-backend-ops -o LIGHTNING_INDEXER` 295/295 both ways, KLD vs the scalar kernel 0.0061 (same top token
+98.2%). No Vulkan matrix-core indexer upstream yet; CUDA (mma) and SYCL (XMX, #31313) have one.
 
 **7i Qwen4 row lists, 2 prompt tokens per list (2026-12-17).** Upstream now reads Qwen4's QSA
 selection through K/V row lists on Vulkan too (#34421, b13305), which replaces 7g. A prompt shares one

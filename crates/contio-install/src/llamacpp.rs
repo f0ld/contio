@@ -50,7 +50,10 @@ const PATCHES: &[Patch] = &[
     // at 128k, upstream since #33937 (b13171); then the matrix cores for prompt batches, +4% more.
     // Two patches, so the small one keeps applying when upstream changes the shader (docs/PERFORMANCE.md §7h)
     ("vulkan-indexer-1d", GpuApi::Vulkan, 13005, Some(13171), include_str!("../patches/llama.cpp/vulkan-indexer-1d.patch")),
-    ("vulkan-indexer-cm1", GpuApi::Vulkan, 13005, None, include_str!("../patches/llama.cpp/vulkan-indexer-cm1.patch")),
+    ("vulkan-indexer-cm1", GpuApi::Vulkan, 13005, Some(13171), include_str!("../patches/llama.cpp/vulkan-indexer-cm1.patch")),
+    // the matrix cores on top of #33937's reworked shader (f16 and f32 variants): a variant of the f16
+    // one, +3% reading at 64k and +6% at 128k on b13404 (docs/PERFORMANCE.md §7h)
+    ("vulkan-indexer-cm1-fp16", GpuApi::Vulkan, 13171, None, include_str!("../patches/llama.cpp/vulkan-indexer-cm1-fp16.patch")),
 ];
 
 /// The patches for this build: matching GPU API and a release in the patch's
@@ -381,10 +384,10 @@ mod tests {
         assert_eq!(names("b13045", GpuApi::Vulkan), names("b13005", GpuApi::Vulkan), "before upstream #33267");
         assert_eq!(
             names("b13171", GpuApi::Vulkan),
-            ["vulkan-sparse-prefill-gqa-group", "vulkan-indexer-cm1"],
+            ["vulkan-sparse-prefill-gqa-group", "vulkan-indexer-cm1-fp16"],
             "after #33267, flat key tile upstream"
         );
-        assert_eq!(names("b13404", GpuApi::Vulkan), ["qwen4exp-rows-group-2", "vulkan-indexer-cm1"], "Vulkan row lists upstream");
+        assert_eq!(names("b13404", GpuApi::Vulkan), ["qwen4exp-rows-group-2", "vulkan-indexer-cm1-fp16"], "Vulkan row lists upstream");
         assert_eq!(names("master", GpuApi::Vulkan), names("b13404", GpuApi::Vulkan), "named versions skip retired patches");
         assert!(names("b12969", GpuApi::Vulkan).is_empty(), "older than the patch base");
         assert!(names("b13005", GpuApi::Rocm).is_empty(), "Vulkan only");

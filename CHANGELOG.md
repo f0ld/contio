@@ -13,6 +13,12 @@ Settings → Updates.
   `main`). Updates are signed; the app only installs builds signed by the contio release key.
 - This changelog, shown in the app for the installed version and for an available update.
 
+### Changed
+
+- Qwen4 reads long prompts faster on Vulkan again with the indexer on the GPU's matrix cores, ported to
+  the current llama.cpp: +3% at 64k and +6% at 128k. Reinstall the llama.cpp backend to get it
+  (`contio backends install llama.cpp --method source`).
+
 ## [0.4.3] - 2026-12-17
 
 ### Changed
